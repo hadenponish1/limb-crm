@@ -4,6 +4,7 @@ import { money } from '../lib/format'
 import { googleCalendarUrl, downloadICS } from '../lib/calendar'
 import { directionsUrl } from '../lib/maps'
 import HoursField from './HoursField'
+import JobBilling from './JobBilling'
 
 // Edit a single job (used by both Schedule and Metrics day panels).
 export default function JobDetail({ job, client, onClose, onDelete, updateJob, onOpenClient }) {
@@ -78,6 +79,7 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
           )}
           <div className="field"><label>Notes</label><textarea value={f.notes} onChange={set('notes')} rows={3} placeholder="e.g. mulch the front beds, pull weeds in back, gate code 1234" /></div>
           {job.recurring && <div className="detail-row" style={{ color: 'var(--green)', borderBottom: 'none', paddingTop: 0 }}><Icon.repeat /> <span>Auto-generated recurring visit</span></div>}
+          {f.type !== 'estimate' && <JobBilling jobId={job.id} dirty={dirty} />}
           {client?.address && (
             <a className="btn btn-primary btn-sm" href={directionsUrl(client.address)} target="_blank" rel="noreferrer" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}><Icon.navigation /> Directions</a>
           )}

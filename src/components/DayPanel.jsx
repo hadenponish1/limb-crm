@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { Icon } from './icons'
 import { money, fmtTime, fmtDate } from '../lib/format'
-import { isoLocal } from '../lib/store'
+import { isoLocal, useStore } from '../lib/store'
+import { activeInvoiceMap, jobBillingState } from '../lib/billing'
+
+const STAGE_TAG = { completed: '✓ Done', invoiced: 'Invoiced', paid: 'Paid' }
 import { googleCalendarUrl } from '../lib/calendar'
 import { directionsUrl } from '../lib/maps'
 import { timeOffOnDate, timeoffType } from '../lib/timeoff'
@@ -34,6 +37,8 @@ function layout(list) {
 
 export default function DayPanel({ date, jobs, byId, timeOff = [], onClose, onNewJob, onJobClick, deleteJob, updateJob }) {
   const off = timeOffOnDate(timeOff, date)
+  const { invoices = [], markJobComplete } = useStore()
+  const invByJob = activeInvoiceMap(invoices)
   const [drag, setDrag] = useState(null) // { id, startY, origMin, curMin, moved }
   const draggable = !!updateJob
   const todayIso = isoLocal(new Date())
@@ -103,6 +108,7 @@ export default function DayPanel({ date, jobs, byId, timeOff = [], onClose, onNe
                 const height = Math.max(22, ((item.e - item.s) / 60) * HOUR_H - 3)
                 const past = j.date < todayIso
                 const cl = byId[j.clientId]
+                const stage = jobBillingState(j, invByJob[j.id])
                 const gcal = googleCalendarUrl({ title: `${cl?.name || 'Job'} — ${j.title}`, dateISO: j.date, time: minToTime(s), durationMin: j.duration, details: j.title, location: cl?.address || '' })
                 return (
                   <div key={j.id} className={`tg-event${past ? ' done' : ''}${j.type === 'project' ? ' project' : j.type === 'estimate' ? ' estimate' : ''}${dragging ? ' dragging' : ''}`}
@@ -112,11 +118,12 @@ export default function DayPanel({ date, jobs, byId, timeOff = [], onClose, onNe
                     onPointerMove={draggable ? onMove : undefined}
                     onPointerUp={draggable ? () => onUp(item) : undefined}
                     onClick={!draggable && onJobClick ? () => onJobClick(j) : undefined}>
-                    <div className="tg-event-time">{fmtTime(minToTime(s))}</div>
+                    <div className="tg-event-time">{fmtTime(minToTime(s))}{STAGE_TAG[stage] && <span className={`tg-stage ${stage}`}>{STAGE_TAG[stage]}</span>}</div>
                     <div className="tg-event-title">{cl?.name || j.title}</div>
                     {height > 40 && <div className="tg-event-sub">{j.title} · {money(j.amount)}</div>}
                     {j.notes && height > 62 && <div className="tg-event-sub" style={{ fontStyle: 'italic', opacity: 0.8 }}>{j.notes}</div>}
                     <div className="tg-event-actions">
+                      {stage === 'scheduled' && j.type !== 'estimate' && <button className="icon-btn" title="Mark complete" onPointerDown={(e) => e.stopPropagation()} onClick={() => markJobComplete(j.id)}><Icon.check style={{ width: 13, height: 13 }} /></button>}
                       {cl?.address && <a className="icon-btn" href={directionsUrl(cl.address)} target="_blank" rel="noreferrer" title="Directions (Apple Maps)" onPointerDown={(e) => e.stopPropagation()}><Icon.navigation style={{ width: 13, height: 13 }} /></a>}
                       <a className="icon-btn" href={gcal} target="_blank" rel="noreferrer" title="Add to Google Calendar" onPointerDown={(e) => e.stopPropagation()}><Icon.calendar style={{ width: 13, height: 13 }} /></a>
                       {deleteJob && <button className="icon-btn" title="Delete" onPointerDown={(e) => e.stopPropagation()} onClick={() => deleteJob(j.id)}><Icon.trash style={{ width: 13, height: 13 }} /></button>}

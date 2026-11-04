@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase, isCloud } from './supabase'
+import { billingBlocker } from './billing'
 
 const KEY = 'limb-crm:v3'
 
@@ -140,13 +141,20 @@ function loadLocal() {
 
 // ---- Row <-> app mapping (cloud mode) ----
 const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: r.services || [], notes: r.notes || [], tasks: r.tasks || [], createdAt: (r.created_at || '').slice(0, 10) })
-const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '' })
+const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null })
 const clientToRow = (c) => ({ id: c.id, name: c.name, contact: c.contact, email: c.email, phone: c.phone, address: c.address, lat: c.lat, lng: c.lng, status: c.status, source: c.source || null, services: c.services || [], notes: c.notes || [] })
 // notes is added only when present so job inserts still work if the notes column
 // hasn't been migrated yet (supabase/add-job-notes.sql) — only using notes needs it.
-const jobToRow = (j) => { const r = { id: j.id, client_id: j.clientId, service_id: j.serviceId, title: j.title, date: j.date, time: j.time, duration: j.duration, amount: j.amount, type: j.type, recurring: !!j.recurring }; if (j.notes) r.notes = j.notes; return r }
-const JOB_COLS = { clientId: 'client_id', serviceId: 'service_id', title: 'title', date: 'date', time: 'time', duration: 'duration', amount: 'amount', type: 'type', recurring: 'recurring', notes: 'notes' }
+// completed_at likewise only when set (supabase/add-invoicing.sql adds the column).
+const jobToRow = (j) => { const r = { id: j.id, client_id: j.clientId, service_id: j.serviceId, title: j.title, date: j.date, time: j.time, duration: j.duration, amount: j.amount, type: j.type, recurring: !!j.recurring }; if (j.notes) r.notes = j.notes; if (j.completedAt) r.completed_at = j.completedAt; return r }
+const JOB_COLS = { clientId: 'client_id', serviceId: 'service_id', title: 'title', date: 'date', time: 'time', duration: 'duration', amount: 'amount', type: 'type', recurring: 'recurring', notes: 'notes', completedAt: 'completed_at' }
 const jobPatchToRow = (patch) => { const r = {}; for (const k in patch) if (JOB_COLS[k]) r[JOB_COLS[k]] = patch[k]; return r }
+
+// Invoices: Stripe-backed (stripeInvoiceId set) or a manual payment record (cash/check/…).
+const rowToInvoice = (r) => ({ id: r.id, clientId: r.client_id, jobId: r.job_id, stripeInvoiceId: r.stripe_invoice_id || null, number: r.number || '', amount: Number(r.amount) || 0, status: r.status, method: r.method || null, hostedUrl: r.hosted_url || null, dueDate: r.due_date || null, paidAt: r.paid_at || null, livemode: r.livemode ?? null, createdAt: r.created_at })
+const invoiceToRow = (i) => ({ id: i.id, client_id: i.clientId, job_id: i.jobId, stripe_invoice_id: i.stripeInvoiceId || null, number: i.number || null, amount: i.amount, status: i.status, method: i.method || null, hosted_url: i.hostedUrl || null, due_date: i.dueDate || null, paid_at: i.paidAt || null })
+const INVOICE_COLS = { status: 'status', method: 'method', paidAt: 'paid_at' }
+const invoicePatchToRow = (patch) => { const r = {}; for (const k in patch) if (INVOICE_COLS[k]) r[INVOICE_COLS[k]] = patch[k]; return r }
 
 const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null })
 const expenseToRow = (e) => ({ id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null })
@@ -160,7 +168,7 @@ const timeOffPatchToRow = (patch) => { const r = {}; for (const k in patch) if (
 
 // ---- Shared in-memory store (source of truth for the UI in both modes) ----
 let listeners = []
-let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [] } : loadLocal()
+let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [], invoices: [] } : loadLocal()
 let loading = isCloud
 let loadStarted = false
 
@@ -170,41 +178,65 @@ function commit() {
   notify()
 }
 
+// Track in-flight client/job writes, so invoicing can wait for them to land before
+// the server reads the job's amount and completion from the database.
+const inflight = new Set()
+const track = (p) => { inflight.add(p); p.finally(() => inflight.delete(p)); return p }
+const settleWrites = () => Promise.allSettled([...inflight])
+
 // Background Supabase writes (optimistic UI already updated). Errors are logged.
 const cloud = {
   async load() {
-    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }] = await Promise.all([
+    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }] = await Promise.all([
       supabase.from('clients').select('*').order('created_at', { ascending: true }),
       supabase.from('jobs').select('*'),
-      // expenses / time_off are optional — if the table hasn't been migrated yet the
-      // query errors and we fall back to an empty list so the rest of the app works.
+      // expenses / time_off / invoices are optional — if a table hasn't been migrated
+      // yet the query errors and we fall back to an empty list so the rest works.
       supabase.from('expenses').select('*'),
       supabase.from('time_off').select('*'),
+      supabase.from('invoices').select('*').order('created_at', { ascending: false }),
     ])
     if (e1 || e2) console.error('Load failed', e1 || e2)
     if (e3) console.warn('Expenses not loaded (run supabase/add-expenses-table.sql):', e3.message)
     if (e4) console.warn('Time off not loaded (run supabase/add-time-off-table.sql):', e4.message)
-    state = { clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff) }
+    if (e5) console.warn('Invoices not loaded (run supabase/add-invoicing.sql):', e5.message)
+    state = { clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff), invoices: (iRows || []).map(rowToInvoice) }
     loading = false
     notify()
   },
-  insertClient: (c) => supabase.from('clients').insert(clientToRow(c)).then(({ error }) => error && console.error(error)),
+  insertClient: (c) => track(supabase.from('clients').insert(clientToRow(c)).then(({ error }) => error && console.error(error))),
   insertClients: (cs) => supabase.from('clients').insert(cs.map(clientToRow)).then(({ error }) => error && console.error(error)),
-  updateClient: (c) => supabase.from('clients').update(clientToRow(c)).eq('id', c.id).then(({ error }) => error && console.error(error)),
+  updateClient: (c) => track(supabase.from('clients').update(clientToRow(c)).eq('id', c.id).then(({ error }) => error && console.error(error))),
   // targeted tasks update — keeps clientToRow free of tasks so other client writes
   // work even before the tasks column is migrated (supabase/add-client-tasks.sql)
   updateClientTasks: (id, tasks) => supabase.from('clients').update({ tasks }).eq('id', id).then(({ error }) => error && console.error(error)),
   deleteClients: (ids) => supabase.from('clients').delete().in('id', ids).then(({ error }) => error && console.error(error)),
-  insertJobs: (jobs) => supabase.from('jobs').insert(jobs.map(jobToRow)).then(({ error }) => error && console.error(error)),
+  insertJobs: (jobs) => track(supabase.from('jobs').insert(jobs.map(jobToRow)).then(({ error }) => error && console.error(error))),
   deleteJob: (id) => supabase.from('jobs').delete().eq('id', id).then(({ error }) => error && console.error(error)),
   deleteJobs: (ids) => supabase.from('jobs').delete().in('id', ids).then(({ error }) => error && console.error(error)),
-  updateJob: (id, patch) => supabase.from('jobs').update(jobPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
+  updateJob: (id, patch) => track(supabase.from('jobs').update(jobPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error))),
+  insertInvoice: (i) => supabase.from('invoices').insert(invoiceToRow(i)).then(({ error }) => error && console.error(error)),
+  updateInvoice: (id, patch) => supabase.from('invoices').update(invoicePatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
   insertExpense: (e) => supabase.from('expenses').insert(expenseToRow(e)).then(({ error }) => error && console.error(error)),
   updateExpense: (id, patch) => supabase.from('expenses').update(expensePatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
   deleteExpense: (id) => supabase.from('expenses').delete().eq('id', id).then(({ error }) => error && console.error(error)),
   insertTimeOff: (t) => supabase.from('time_off').insert(timeOffToRow(t)).then(({ error }) => error && console.error(error)),
   updateTimeOff: (id, patch) => supabase.from('time_off').update(timeOffPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
   deleteTimeOff: (id) => supabase.from('time_off').delete().eq('id', id).then(({ error }) => error && console.error(error)),
+}
+
+// Call the stripe-invoice Edge Function (supabase/functions/stripe-invoice). It holds the
+// Stripe secret key, checks the signed-in user, and re-reads jobs/clients from the DB.
+async function callBilling(body) {
+  const { data, error } = await supabase.functions.invoke('stripe-invoice', { body })
+  if (error) {
+    let msg = error.message
+    try { const j = await error.context.json(); if (j?.error) msg = j.error } catch (e) { /* not JSON */ }
+    if (error.context?.status === 404) msg = 'Billing isn’t set up yet — deploy the stripe-invoice function (see STRIPE-SETUP.md).'
+    throw new Error(msg)
+  }
+  if (data?.error) throw new Error(data.error)
+  return data
 }
 
 // Auto-refresh: the app fetches once on load and has no realtime subscription,
@@ -476,7 +508,8 @@ export function useStore() {
     const todayIso = isoLocal(today)
 
     // future jobs for this service get replaced
-    const removeIds = state.jobs.filter((j) => j.clientId === clientId && j.serviceId === serviceId && j.date >= todayIso).map((j) => j.id)
+    // (jobs already marked complete — and so possibly invoiced — are never replaced)
+    const removeIds = state.jobs.filter((j) => j.clientId === clientId && j.serviceId === serviceId && j.date >= todayIso && !j.completedAt).map((j) => j.id)
     const furthest = state.jobs.filter((j) => j.clientId === clientId && j.serviceId === serviceId).reduce((mx, j) => (j.date > mx ? j.date : mx), todayIso)
     // most recent past visit for this service — the anchor the new cadence counts from
     const lastCompleted = state.jobs
@@ -543,6 +576,75 @@ export function useStore() {
 
   const reset = useCallback(() => { if (!isCloud) { state = seed; commit() } }, [])
 
+  // ---- Billing: mark complete → invoice via Stripe → paid ----
+  const putInvoice = (inv) => { state = { ...state, invoices: [inv, ...(state.invoices || []).filter((x) => x.id !== inv.id)] }; commit() }
+  const setCompleted = (id, completedAt) => {
+    state = { ...state, jobs: state.jobs.map((j) => (j.id === id ? { ...j, completedAt } : j)) }
+    commit(); if (isCloud) cloud.updateJob(id, { completedAt })
+  }
+
+  const markJobComplete = useCallback((id) => setCompleted(id, new Date().toISOString()), [])
+  const undoJobComplete = useCallback((id) => setCompleted(id, null), [])
+
+  // Create + send a Stripe invoice for one completed job. In local/demo mode there is no
+  // Stripe, so a placeholder "DEMO-" invoice is recorded instead.
+  const createInvoice = useCallback(async (jobId) => {
+    const job = state.jobs.find((j) => j.id === jobId)
+    if (!job) throw new Error('Job not found.')
+    if (!isCloud) {
+      const why = billingBlocker(job, state.clients.find((c) => c.id === job.clientId))
+      if (why) throw new Error(why)
+      const n = (state.invoices || []).filter((i) => (i.number || '').startsWith('DEMO-')).length + 1
+      const inv = { id: uid(), clientId: job.clientId, jobId, stripeInvoiceId: null, number: `DEMO-${String(n).padStart(4, '0')}`, amount: Number(job.amount) || 0, status: 'open', method: null, hostedUrl: null, dueDate: isoLocal(new Date()), paidAt: null, livemode: false, createdAt: new Date().toISOString() }
+      putInvoice(inv)
+      return inv
+    }
+    await settleWrites() // make sure "mark complete" / amount edits have reached the DB
+    const { invoice } = await callBilling({ action: 'create', jobId })
+    const inv = rowToInvoice(invoice)
+    putInvoice(inv)
+    return inv
+  }, [])
+
+  // Payment taken outside Stripe for a job with no open invoice (cash, check, Venmo…).
+  const recordPayment = useCallback((jobId, method) => {
+    const job = state.jobs.find((j) => j.id === jobId)
+    if (!job) return null
+    if (!job.completedAt) setCompleted(jobId, new Date().toISOString())
+    const now = new Date().toISOString()
+    const inv = { id: uid(), clientId: job.clientId, jobId, stripeInvoiceId: null, number: '', amount: Number(job.amount) || 0, status: 'paid', method, hostedUrl: null, dueDate: null, paidAt: now, livemode: null, createdAt: now }
+    putInvoice(inv)
+    if (isCloud) cloud.insertInvoice(inv)
+    return inv
+  }, [])
+
+  // Settle an open invoice that was paid outside Stripe (Stripe stops reminding).
+  const markInvoicePaid = useCallback(async (invoiceId, method) => {
+    const inv = (state.invoices || []).find((i) => i.id === invoiceId)
+    if (!inv) return
+    if (isCloud && inv.stripeInvoiceId) {
+      const { invoice } = await callBilling({ action: 'mark_paid', invoiceId, method })
+      putInvoice(rowToInvoice(invoice))
+      return
+    }
+    const patch = { status: 'paid', method, paidAt: new Date().toISOString() }
+    putInvoice({ ...inv, ...patch })
+    if (isCloud) cloud.updateInvoice(invoiceId, patch)
+  }, [])
+
+  // Void an open Stripe invoice, or undo a manual payment record.
+  const voidInvoice = useCallback(async (invoiceId) => {
+    const inv = (state.invoices || []).find((i) => i.id === invoiceId)
+    if (!inv) return
+    if (isCloud && inv.stripeInvoiceId) {
+      const { invoice } = await callBilling({ action: 'void', invoiceId })
+      putInvoice(rowToInvoice(invoice))
+      return
+    }
+    putInvoice({ ...inv, status: 'void' })
+    if (isCloud) cloud.updateInvoice(invoiceId, { status: 'void' })
+  }, [])
+
   return {
     ...state, loading, cloud: isCloud,
     addClient, updateClient, deleteClient, deleteClients, mergeClients, addNote, deleteNote, upsertService, removeService,
@@ -550,5 +652,6 @@ export function useStore() {
     addJob, deleteJob, updateJob, generateSeries, previewRecurring, generateRecurring, previewExtendThrough, extendRecurringThrough, rescheduleSeries, bulkImport, reset,
     addExpense, updateExpense, deleteExpense,
     addTimeOff, updateTimeOff, deleteTimeOff,
+    markJobComplete, undoJobComplete, createInvoice, recordPayment, markInvoicePaid, voidInvoice,
   }
 }
