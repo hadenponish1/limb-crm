@@ -41,6 +41,7 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
     if (!hit) return
     if (hit.kind === 'house') { setLinked(false); setClientId(''); setServiceId(''); setJobId('') }
     else if (hit.kind === 'service') { setLinked(true); setClientId(hit.client.id); setServiceId(hit.line.id); setJobId('') }
+    else if (hit.kind === 'project') { setLinked(true); setClientId(hit.job.clientId); setServiceId(''); setJobId(hit.job.id) }
     else { setLinked(true); setClientId(hit.job.clientId); setServiceId(''); setJobId(hit.job.id) }
   }
 
@@ -112,6 +113,7 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
                   {!poHit && <>Nothing has {fmtPO(poNum)}.</>}
                   {poHit?.kind === 'house' && <>House PO: filed as overhead (not tied to a job).</>}
                   {poHit?.kind === 'service' && <>Linked to {poHit.client.name} · {lineLabel(poHit.line)} ({poHit.line.type === 'recurring' ? 'all visits' : 'whole project'})</>}
+                  {poHit?.kind === 'project' && <>Linked to {poHit.client?.name || 'client'} · {poHit.job.title || 'Project'} (whole project, {poHit.days} day{poHit.days !== 1 ? 's' : ''})</>}
                   {poHit?.kind === 'job' && <>Linked to {poHit.client?.name || 'client'} · {poHit.job.title || 'Job'} · {fmtDate(poHit.job.date)}</>}
                 </div>
               )}

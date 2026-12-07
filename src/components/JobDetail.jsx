@@ -38,7 +38,8 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
   // a recurring service / multi-day project gets its shared PO from the database the
   // first time one of its job cards is opened (one-offs already have their own)
   const group = groupFor(live, clients)
-  useEffect(() => { if (group.line && group.line.poNumber == null) ensureServicePO(live.clientId, group.line.id) }, [job.id, group.line?.id])
+  const needsServicePO = (group.kind === 'recurring' || group.legacy) && group.line.poNumber == null
+  useEffect(() => { if (needsServicePO) ensureServicePO(live.clientId, group.line.id) }, [job.id, needsServicePO])
   const copyPO = () => {
     try { navigator.clipboard.writeText(fmtPO(po)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ }
   }

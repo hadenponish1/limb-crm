@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Icon } from './icons'
 import { useStore, isoLocal } from '../lib/store'
-import { money2, fmtDate } from '../lib/format'
+import { money2, fmtDate, fmtPO } from '../lib/format'
 import { EXPENSE_CATEGORIES, categoryColor } from '../lib/expenses'
-import { costScope, lineFor, lineLabel } from '../lib/costing'
+import { costScope, jobPO, lineLabel } from '../lib/costing'
 
 const STORES = ['Home Depot', "Lowe's", 'SiteOne']
 const DUMP_CAT = 'Dump / Disposal'
@@ -20,48 +20,60 @@ const nextDay = (iso) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.ge
 // job card amounts: price − costs = profit. Each entry is a normal expense, so it also
 // counts in the Expenses tab and net profit.
 export default function JobCosts({ jobId }) {
-  const { jobs, clients, expenses = [], addExpense, deleteExpense, addJob, updateJob, upsertService } = useStore()
-  const [adding, setAdding] = useState(null) // 'expense' | 'dump' | 'day' | null
+  const { jobs, clients, expenses = [], addExpense, deleteExpense, addJob, updateJob } = useStore()
+  const [adding, setAdding] = useState(null) // 'expense' | 'dump' | 'day' | 'group' | null
   const [f, setF] = useState({})
   const [added, setAdded] = useState('')
   const job = jobs.find((j) => j.id === jobId)
   if (!job || job.type === 'estimate') return null
 
-  const { kind, line, costs, total, price, priceLabel, dayIndex, dayCount, dayOf, scopeJobs } = costScope(job, { clients, jobs, expenses })
+  const { kind, line, group, legacy, costs, total, price, priceLabel, dayIndex, dayCount, dayOf, scopeJobs } = costScope(job, { clients, jobs, expenses })
   const profit = price - total
   const margin = price > 0 ? Math.round((profit / price) * 100) : null
   const title = kind === 'project' ? 'Project costs' : kind === 'recurring' ? 'Service costs' : 'Job costs'
-  const subtitle = kind === 'project' ? `${lineLabel(line)} · Day ${dayIndex} of ${dayCount}` : kind === 'recurring' ? `${lineLabel(line)} · all visits` : ''
-  const canAddDay = kind === 'project' || (kind === 'job' && job.type === 'project')
+  const subtitle = kind === 'project' ? `${scopeJobs[0]?.title || lineLabel(line)} · Day ${dayIndex} of ${dayCount}` : kind === 'recurring' ? `${lineLabel(line)} · all visits` : ''
+
+  // Multi-day projects: every day carries the project's PO in po_group. A one-off that
+  // starts a project uses its own PO, so a PO you've already handed out stays the same.
+  const projectPO = kind === 'project' ? group : kind === 'job' ? job.poNumber : null
+  const canGroup = projectPO != null && job.type !== 'recurring'
+  const tagDays = () => scopeJobs.forEach((j) => { if (j.poGroup !== projectPO) updateJob(j.id, { poGroup: projectPO }) })
+  const inScope = new Set(scopeJobs.map((j) => j.id))
+  const candidates = jobs
+    .filter((j) => j.clientId === job.clientId && !inScope.has(j.id) && j.type !== 'recurring' && j.type !== 'estimate')
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''))
+  const isOwnerDay = kind === 'project' && job.poNumber === projectPO
+
+  const removeDay = () => {
+    const rest = scopeJobs.filter((j) => j.id !== job.id)
+    if (!window.confirm(`Take this day out of the project? It goes back to its own PO (${fmtPO(job.poNumber)}).`)) return
+    updateJob(job.id, { poGroup: null })
+    // a project left with only its original day is just a one-off again
+    if (rest.length === 1 && rest[0].poNumber === projectPO) updateJob(rest[0].id, { poGroup: null })
+  }
 
   const open = (k) => {
     setAdding(k); setAdded('')
     if (k === 'dump') setF({ trips: '1', fee: remember('limb:dumpFee', ''), site: remember('limb:dumpSite', ''), date: job.date })
     else if (k === 'day') setF({ date: nextDay(scopeJobs[scopeJobs.length - 1]?.date || job.date), time: job.time || '08:00' })
+    else if (k === 'group') setF({ sel: [] })
     else setF({ amount: '', category: 'Materials', vendor: '', date: isoLocal(new Date()), note: '' })
   }
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }))
-  const base = { clientId: job.clientId, serviceId: kind !== 'job' ? line.id : null, jobId: job.id, recurring: false, frequency: null }
-
-  // The project a new day joins. A one-off becomes a multi-day project here: its own
-  // project service is reused if no other job shares it, otherwise it gets a new one.
-  // Either way the project takes this job's PO, so the PO you've already used stays put.
-  const projectLineId = () => {
-    if (kind === 'project') return line.id
-    const cur = lineFor(job, clients)
-    const alone = cur && cur.type !== 'recurring' && jobs.filter((j) => j.clientId === job.clientId && j.serviceId === cur.id).length === 1
-    if (alone) return upsertService(job.clientId, { ...cur, multiDay: true, poNumber: job.poNumber ?? cur.poNumber })
-    const id = upsertService(job.clientId, { service: cur && cur.type !== 'recurring' ? cur.service : 'Project', type: 'project', stage: 'won', amount: Number(job.amount) || 0, desc: job.title, multiDay: true, poNumber: job.poNumber })
-    updateJob(job.id, { serviceId: id })
-    return id
-  }
+  const base = { clientId: job.clientId, serviceId: (kind === 'recurring' || legacy) ? line.id : null, jobId: job.id, recurring: false, frequency: null }
 
   const save = (e) => {
     e.preventDefault()
     if (adding === 'day') {
       // $0 so the project isn't counted twice; the amount lives on the day you invoice
-      addJob({ clientId: job.clientId, serviceId: projectLineId(), title: job.title, date: f.date, time: f.time, duration: job.duration || 60, amount: 0, type: 'project', notes: '' })
+      tagDays()
+      addJob({ clientId: job.clientId, serviceId: job.serviceId ?? null, title: job.title, date: f.date, time: f.time, duration: job.duration || 60, amount: 0, type: 'project', notes: '', poGroup: projectPO })
       setAdded(`Day ${dayCount + 1} added for ${fmtDate(f.date)}.`)
+    } else if (adding === 'group') {
+      if (!f.sel.length) return
+      tagDays()
+      f.sel.forEach((id) => updateJob(id, { poGroup: projectPO }))
+      setAdded(`Grouped ${f.sel.length} job${f.sel.length !== 1 ? 's' : ''} into ${fmtPO(projectPO)}.`)
     } else if (adding === 'dump') {
       const trips = Math.max(1, Math.round(Number(f.trips) || 1))
       const fee = Number(f.fee) || 0
@@ -102,7 +114,28 @@ export default function JobCosts({ jobId }) {
 
       {adding ? (
         <form className="pay-picker" onSubmit={save}>
-          {adding === 'day' ? (
+          {adding === 'group' ? (
+            <>
+              <span>Group other jobs into this project ({fmtPO(projectPO)})</span>
+              {candidates.length === 0
+                ? <span className="billing-note" style={{ fontWeight: 400 }}>No other one-off jobs for this client.</span>
+                : (
+                  <div className="group-list">
+                    {candidates.map((j) => {
+                      const on = f.sel.includes(j.id)
+                      return (
+                        <label key={j.id} className="group-row">
+                          <input type="checkbox" checked={on} onChange={() => setF((p) => ({ ...p, sel: on ? p.sel.filter((x) => x !== j.id) : [...p.sel, j.id] }))} />
+                          <span className="cost-what"><b>{j.title || 'Job'}</b><span className="cost-sub">{fmtDate(j.date)} · now {fmtPO(jobPO(j, clients))}</span></span>
+                          <span className="money">{money2(j.amount)}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              <span className="billing-note" style={{ fontWeight: 400 }}>Checked jobs become days of this project and use {fmtPO(projectPO)}. Costs already logged on them come along, and receipts with their old PO still find the project.</span>
+            </>
+          ) : adding === 'day' ? (
             <>
               <span>{kind === 'project' ? 'Add another day to this project' : 'Make this a multi-day project: add day 2'}</span>
               <div className="field-row" style={{ marginBottom: 0 }}>
@@ -142,7 +175,7 @@ export default function JobCosts({ jobId }) {
             </>
           )}
           <div className="pay-picker-btns">
-            <button type="submit" className="btn btn-sm btn-primary">Add</button>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={adding === 'group' && !f.sel?.length}>{adding === 'group' ? `Group ${f.sel?.length || ''}`.trim() : 'Add'}</button>
             <button type="button" className="linklike" onClick={() => setAdding(null)}>Cancel</button>
           </div>
         </form>
@@ -150,8 +183,14 @@ export default function JobCosts({ jobId }) {
         <div className="billing-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('expense')}><Icon.plus /> Expense</button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('dump')}><Icon.plus /> Dump trip</button>
-          {canAddDay && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('day')}><Icon.calendar /> Add day</button>}
+          {canGroup && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('day')}><Icon.calendar /> Add day</button>}
+          {canGroup && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('group')}><Icon.briefcase /> Group days</button>}
         </div>
+      )}
+      {kind === 'project' && !legacy && dayCount > 1 && !adding && (
+        isOwnerDay
+          ? <div className="billing-note">This project uses this day's PO, so it can't be removed while other days are in it. Remove those days first.</div>
+          : <button type="button" className="linklike" style={{ alignSelf: 'flex-start', fontSize: 12.5 }} onClick={removeDay}>Remove this day from the project</button>
       )}
       {added && <div className="billing-note" style={{ color: 'var(--green)' }}>{added}</div>}
 
