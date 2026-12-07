@@ -104,8 +104,9 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
                 const client = e.clientId ? byClient[e.clientId] : null
                 const job = e.jobId ? byJob[e.jobId] : null
                 const line = e.serviceId ? client?.services?.find((x) => x.id === e.serviceId) : null
-                const po = line?.poNumber ?? (job ? jobPO(job, clients) : null)
-                const what = line ? lineLabel(line) : job ? fmtDate(job.date) : ''
+                // a job-linked expense uses that job's PO (one-offs have their own); otherwise the service's
+                const po = job ? jobPO(job, clients) : line?.poNumber ?? null
+                const what = job ? fmtDate(job.date) : line ? lineLabel(line) : ''
                 return (
                   <tr key={e.id}>
                     <td style={{ whiteSpace: 'nowrap' }}>

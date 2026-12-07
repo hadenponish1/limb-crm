@@ -3,7 +3,7 @@ import { Icon } from './icons'
 import { useStore, isoLocal } from '../lib/store'
 import { money2, fmtDate } from '../lib/format'
 import { EXPENSE_CATEGORIES, categoryColor } from '../lib/expenses'
-import { costScope, lineLabel } from '../lib/costing'
+import { costScope, lineFor, lineLabel } from '../lib/costing'
 
 const STORES = ['Home Depot', "Lowe's", 'SiteOne']
 const DUMP_CAT = 'Dump / Disposal'
@@ -14,12 +14,13 @@ const keep = (k, v) => { try { localStorage.setItem(k, v) } catch { /* ignore */
 
 const nextDay = (iso) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + 1); return isoLocal(d) }
 
-// Costs section of the job card. For a project it covers every day of the project, for a
-// recurring service every visit, otherwise just this job — all sharing one PO. Costs are
-// logged on the day you bought them and roll up here: price − costs = profit. Each entry
-// is a normal expense, so it also counts in the Expenses tab and net profit.
+// Costs section of the job card. A recurring visit covers every visit of its service, a day
+// of a multi-day project covers every day, and a one-off covers just itself — each with one
+// PO. Costs are logged on the day you bought them and roll up here, measured against the
+// job card amounts: price − costs = profit. Each entry is a normal expense, so it also
+// counts in the Expenses tab and net profit.
 export default function JobCosts({ jobId }) {
-  const { jobs, clients, expenses = [], addExpense, deleteExpense, addJob } = useStore()
+  const { jobs, clients, expenses = [], addExpense, deleteExpense, addJob, updateJob, upsertService } = useStore()
   const [adding, setAdding] = useState(null) // 'expense' | 'dump' | 'day' | null
   const [f, setF] = useState({})
   const [added, setAdded] = useState('')
@@ -31,6 +32,7 @@ export default function JobCosts({ jobId }) {
   const margin = price > 0 ? Math.round((profit / price) * 100) : null
   const title = kind === 'project' ? 'Project costs' : kind === 'recurring' ? 'Service costs' : 'Job costs'
   const subtitle = kind === 'project' ? `${lineLabel(line)} · Day ${dayIndex} of ${dayCount}` : kind === 'recurring' ? `${lineLabel(line)} · all visits` : ''
+  const canAddDay = kind === 'project' || (kind === 'job' && job.type === 'project')
 
   const open = (k) => {
     setAdding(k); setAdded('')
@@ -39,13 +41,26 @@ export default function JobCosts({ jobId }) {
     else setF({ amount: '', category: 'Materials', vendor: '', date: isoLocal(new Date()), note: '' })
   }
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }))
-  const base = { clientId: job.clientId, serviceId: line?.id || null, jobId: job.id, recurring: false, frequency: null }
+  const base = { clientId: job.clientId, serviceId: kind !== 'job' ? line.id : null, jobId: job.id, recurring: false, frequency: null }
+
+  // The project a new day joins. A one-off becomes a multi-day project here: its own
+  // project service is reused if no other job shares it, otherwise it gets a new one.
+  // Either way the project takes this job's PO, so the PO you've already used stays put.
+  const projectLineId = () => {
+    if (kind === 'project') return line.id
+    const cur = lineFor(job, clients)
+    const alone = cur && cur.type !== 'recurring' && jobs.filter((j) => j.clientId === job.clientId && j.serviceId === cur.id).length === 1
+    if (alone) return upsertService(job.clientId, { ...cur, multiDay: true, poNumber: job.poNumber ?? cur.poNumber })
+    const id = upsertService(job.clientId, { service: cur && cur.type !== 'recurring' ? cur.service : 'Project', type: 'project', stage: 'won', amount: Number(job.amount) || 0, desc: job.title, multiDay: true, poNumber: job.poNumber })
+    updateJob(job.id, { serviceId: id })
+    return id
+  }
 
   const save = (e) => {
     e.preventDefault()
     if (adding === 'day') {
       // $0 so the project isn't counted twice; the amount lives on the day you invoice
-      addJob({ clientId: job.clientId, serviceId: line.id, title: job.title, date: f.date, time: f.time, duration: job.duration || 60, amount: 0, type: 'project', notes: '' })
+      addJob({ clientId: job.clientId, serviceId: projectLineId(), title: job.title, date: f.date, time: f.time, duration: job.duration || 60, amount: 0, type: 'project', notes: '' })
       setAdded(`Day ${dayCount + 1} added for ${fmtDate(f.date)}.`)
     } else if (adding === 'dump') {
       const trips = Math.max(1, Math.round(Number(f.trips) || 1))
@@ -89,7 +104,7 @@ export default function JobCosts({ jobId }) {
         <form className="pay-picker" onSubmit={save}>
           {adding === 'day' ? (
             <>
-              <span>Add another day to this project</span>
+              <span>{kind === 'project' ? 'Add another day to this project' : 'Make this a multi-day project: add day 2'}</span>
               <div className="field-row" style={{ marginBottom: 0 }}>
                 <div className="field"><label>Date</label><input type="date" value={f.date} onChange={set('date')} required autoFocus /></div>
                 <div className="field"><label>Start time</label><input type="time" value={f.time} onChange={set('time')} /></div>
@@ -135,7 +150,7 @@ export default function JobCosts({ jobId }) {
         <div className="billing-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('expense')}><Icon.plus /> Expense</button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('dump')}><Icon.plus /> Dump trip</button>
-          {kind === 'project' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('day')}><Icon.calendar /> Add day</button>}
+          {canAddDay && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('day')}><Icon.calendar /> Add day</button>}
         </div>
       )}
       {added && <div className="billing-note" style={{ color: 'var(--green)' }}>{added}</div>}

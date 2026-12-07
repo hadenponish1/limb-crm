@@ -7,7 +7,7 @@ import { useStore } from '../lib/store'
 import HoursField from './HoursField'
 import JobBilling from './JobBilling'
 import JobCosts from './JobCosts'
-import { jobPO } from '../lib/costing'
+import { groupFor, jobPO } from '../lib/costing'
 
 // Edit a single job (used by both Schedule and Metrics day panels).
 export default function JobDetail({ job, client, onClose, onDelete, updateJob, onOpenClient }) {
@@ -35,8 +35,10 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
 
   const live = jobs.find((j) => j.id === job.id) || job
   const po = jobPO(live, clients) // shared project/service PO, else the job's own
-  // a brand-new project or service gets its PO from the database the first time it's opened
-  useEffect(() => { if (live.serviceId) ensureServicePO(live.clientId, live.serviceId) }, [job.id])
+  // a recurring service / multi-day project gets its shared PO from the database the
+  // first time one of its job cards is opened (one-offs already have their own)
+  const group = groupFor(live, clients)
+  useEffect(() => { if (group.line && group.line.poNumber == null) ensureServicePO(live.clientId, group.line.id) }, [job.id, group.line?.id])
   const copyPO = () => {
     try { navigator.clipboard.writeText(fmtPO(po)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ }
   }
