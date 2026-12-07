@@ -18,6 +18,11 @@ export function dayParts(iso) {
   }
 }
 
+// Job PO numbers: stored as 1043, shown/typed at checkout as "PO-1043".
+export const fmtPO = (n) => (n != null ? `PO-${n}` : '')
+// Accepts "PO-1043", "po 1043", "#1043" or "1043" → 1043 (null if no number)
+export const parsePO = (text) => { const m = String(text || '').match(/(\d{3,})/); return m ? Number(m[1]) : null }
+
 // Minutes -> friendly duration, e.g. 240 -> "4h", 90 -> "1h 30m", 45 -> "45m"
 export function fmtDuration(min) {
   const m = Math.round(Number(min) || 0)

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Icon } from './icons'
 import { isoLocal } from '../lib/store'
 import { EXPENSE_CATEGORIES } from '../lib/expenses'
-import { fmtDate } from '../lib/format'
+import { fmtDate, fmtPO, parsePO } from '../lib/format'
 import FrequencyPicker from './FrequencyPicker'
 import ClientSearchSelect from './ClientSearchSelect'
 
@@ -21,6 +21,17 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
   const [jobId, setJobId] = useState(editing?.jobId || '')
 
   const clientJobs = clientId ? jobs.filter((j) => j.clientId === clientId).sort((a, b) => (b.date || '').localeCompare(a.date || '')) : []
+
+  // Type the PO from a receipt (e.g. "PO-1043") to link the expense to that job + client.
+  const [poText, setPoText] = useState(() => fmtPO(jobs.find((j) => j.id === editing?.jobId)?.poNumber))
+  const poNum = parsePO(poText)
+  const poJob = poNum != null ? jobs.find((j) => j.poNumber === poNum) : null
+  const onPO = (text) => {
+    setPoText(text)
+    const n = parsePO(text)
+    const j = n != null ? jobs.find((x) => x.poNumber === n) : null
+    if (j) { setLinked(true); setClientId(j.clientId); setJobId(j.id) }
+  }
 
   function submit(e) {
     e.preventDefault()
@@ -80,6 +91,20 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
 
           <div className="field"><label>Vendor / description</label><input value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="e.g. SiteOne — mulch, Sheetz fuel" /></div>
 
+          {!recurring && (
+            <div className="field">
+              <label>Job PO <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional, from the receipt)</span></label>
+              <input value={poText} onChange={(e) => onPO(e.target.value)} placeholder="e.g. PO-1043" />
+              {poNum != null && (
+                <div className="page-sub" style={{ fontSize: 12, marginTop: 6, color: poJob ? 'var(--green)' : '#9a3b2e' }}>
+                  {poJob
+                    ? <>Linked to {clients.find((c) => c.id === poJob.clientId)?.name || 'client'} · {poJob.title || 'Job'} · {fmtDate(poJob.date)}</>
+                    : <>No job has {fmtPO(poNum)}.</>}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="field">
             <label>Link</label>
             <div className="seg">
@@ -99,7 +124,7 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
                   <label>Job <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional)</span></label>
                   <select value={jobId} onChange={(e) => setJobId(e.target.value)}>
                     <option value="">— whole account —</option>
-                    {clientJobs.map((j) => <option key={j.id} value={j.id}>{fmtDate(j.date)} · {j.title || 'Job'}</option>)}
+                    {clientJobs.map((j) => <option key={j.id} value={j.id}>{j.poNumber != null ? `${fmtPO(j.poNumber)} · ` : ''}{fmtDate(j.date)} · {j.title || 'Job'}</option>)}
                   </select>
                 </div>
               )}

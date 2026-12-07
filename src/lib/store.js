@@ -141,7 +141,7 @@ function loadLocal() {
 
 // ---- Row <-> app mapping (cloud mode) ----
 const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: r.services || [], notes: r.notes || [], tasks: r.tasks || [], createdAt: (r.created_at || '').slice(0, 10) })
-const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null })
+const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null, poNumber: r.po_number ?? null })
 const clientToRow = (c) => ({ id: c.id, name: c.name, contact: c.contact, email: c.email, phone: c.phone, address: c.address, lat: c.lat, lng: c.lng, status: c.status, source: c.source || null, services: c.services || [], notes: c.notes || [] })
 // notes is added only when present so job inserts still work if the notes column
 // hasn't been migrated yet (supabase/add-job-notes.sql) — only using notes needs it.
@@ -156,9 +156,11 @@ const invoiceToRow = (i) => ({ id: i.id, client_id: i.clientId, job_id: i.jobId,
 const INVOICE_COLS = { status: 'status', method: 'method', paidAt: 'paid_at' }
 const invoicePatchToRow = (patch) => { const r = {}; for (const k in patch) if (INVOICE_COLS[k]) r[INVOICE_COLS[k]] = patch[k]; return r }
 
-const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null })
-const expenseToRow = (e) => ({ id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null })
-const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency' }
+const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null, quantity: r.quantity ?? null })
+// quantity is only sent when set, so expense writes keep working before
+// supabase/add-job-costing.sql adds the column.
+const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null }; if (e.quantity != null) r.quantity = e.quantity; return r }
+const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency', quantity: 'quantity' }
 const expensePatchToRow = (patch) => { const r = {}; for (const k in patch) if (EXPENSE_COLS[k]) r[EXPENSE_COLS[k]] = patch[k]; return r }
 
 const rowToTimeOff = (r) => ({ id: r.id, title: r.title || '', type: r.type || 'vacation', start: r.start_date, end: r.end_date })
@@ -173,10 +175,22 @@ let loading = isCloud
 let loadStarted = false
 
 function notify() { listeners.forEach((l) => l()) }
+// Demo mode has no database sequence, so number any job without a PO here
+// (oldest first, continuing after the highest PO in use).
+function assignLocalPOs() {
+  const missing = state.jobs.filter((j) => j.poNumber == null)
+  if (!missing.length) return
+  let next = state.jobs.reduce((mx, j) => Math.max(mx, j.poNumber || 0), 1000)
+  const po = {}
+  missing.sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach((j) => { po[j.id] = ++next })
+  state = { ...state, jobs: state.jobs.map((j) => (po[j.id] ? { ...j, poNumber: po[j.id] } : j)) }
+}
+
 function commit() {
-  if (!isCloud) { try { localStorage.setItem(KEY, JSON.stringify(state)) } catch (e) { /* ignore */ } }
+  if (!isCloud) { assignLocalPOs(); try { localStorage.setItem(KEY, JSON.stringify(state)) } catch (e) { /* ignore */ } }
   notify()
 }
+if (!isCloud) assignLocalPOs()
 
 // Track in-flight client/job writes, so invoicing can wait for them to land before
 // the server reads the job's amount and completion from the database.
@@ -211,7 +225,17 @@ const cloud = {
   // work even before the tasks column is migrated (supabase/add-client-tasks.sql)
   updateClientTasks: (id, tasks) => supabase.from('clients').update({ tasks }).eq('id', id).then(({ error }) => error && console.error(error)),
   deleteClients: (ids) => supabase.from('clients').delete().in('id', ids).then(({ error }) => error && console.error(error)),
-  insertJobs: (jobs) => track(supabase.from('jobs').insert(jobs.map(jobToRow)).then(({ error }) => error && console.error(error))),
+  // The database assigns PO numbers, so read the saved rows back and copy each new
+  // job's PO into the app (select('*') still works before the PO column exists).
+  insertJobs: (jobs) => track(supabase.from('jobs').insert(jobs.map(jobToRow)).select('*').then(({ data, error }) => {
+    if (error) return console.error(error)
+    const po = {}
+    ;(data || []).forEach((r) => { if (r.po_number != null) po[r.id] = r.po_number })
+    if (Object.keys(po).length) {
+      state = { ...state, jobs: state.jobs.map((j) => (po[j.id] != null ? { ...j, poNumber: po[j.id] } : j)) }
+      notify()
+    }
+  })),
   deleteJob: (id) => supabase.from('jobs').delete().eq('id', id).then(({ error }) => error && console.error(error)),
   deleteJobs: (ids) => supabase.from('jobs').delete().in('id', ids).then(({ error }) => error && console.error(error)),
   updateJob: (id, patch) => track(supabase.from('jobs').update(jobPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error))),

@@ -1,15 +1,19 @@
 import { useState } from 'react'
 import { Icon } from './icons'
-import { money } from '../lib/format'
+import { money, fmtPO } from '../lib/format'
 import { googleCalendarUrl, downloadICS } from '../lib/calendar'
 import { directionsUrl } from '../lib/maps'
+import { useStore } from '../lib/store'
 import HoursField from './HoursField'
 import JobBilling from './JobBilling'
+import JobCosts from './JobCosts'
 
 // Edit a single job (used by both Schedule and Metrics day panels).
 export default function JobDetail({ job, client, onClose, onDelete, updateJob, onOpenClient }) {
+  const { jobs } = useStore()
   const [f, setF] = useState({ title: job.title || '', date: job.date, time: job.time || '08:00', duration: job.duration || 60, amount: job.amount ?? 0, notes: job.notes || '', type: job.type || 'project' })
   const [dirty, setDirty] = useState(false)
+  const [copied, setCopied] = useState(false)
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setDirty(true) }
   const setType = (t) => { setF((p) => ({ ...p, type: t })); setDirty(true) }
 
@@ -28,10 +32,15 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
     onClose()
   }
 
+  const po = jobs.find((j) => j.id === job.id)?.poNumber ?? job.poNumber
+  const copyPO = () => {
+    try { navigator.clipboard.writeText(fmtPO(po)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ }
+  }
+
   const gcal = googleCalendarUrl({
     title: `${client?.name || 'Job'} — ${f.title}`,
     dateISO: f.date, time: f.time, durationMin: Number(f.duration) || 60,
-    details: `${f.title}${f.notes ? `\n${f.notes}` : ''}\nClient: ${client?.contact || ''} ${client?.phone || ''}\nAmount: ${money(Number(f.amount) || 0)}`,
+    details: `${f.title}${po != null ? `\n${fmtPO(po)}` : ''}${f.notes ? `\n${f.notes}` : ''}\nClient: ${client?.contact || ''} ${client?.phone || ''}\nAmount: ${money(Number(f.amount) || 0)}`,
     location: client?.address || '',
   })
   return (
@@ -50,6 +59,11 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
               <a className="addr-link" href={directionsUrl(client.address)} target="_blank" rel="noreferrer" title="Open in Apple Maps">
                 <Icon.pin style={{ width: 12, height: 12, verticalAlign: '-1px' }} /> {client.address}
               </a>
+            )}
+            {po != null && f.type !== 'estimate' && (
+              <button type="button" className="po-chip" onClick={copyPO} title="Copy — give this PO at checkout (Home Depot, Lowe's, SiteOne)">
+                {fmtPO(po)} <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
             )}
           </div>
           <button className="icon-btn" onClick={onClose}><Icon.x /></button>
@@ -80,6 +94,7 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
           <div className="field"><label>Notes</label><textarea value={f.notes} onChange={set('notes')} rows={3} placeholder="e.g. mulch the front beds, pull weeds in back, gate code 1234" /></div>
           {job.recurring && <div className="detail-row" style={{ color: 'var(--green)', borderBottom: 'none', paddingTop: 0 }}><Icon.repeat /> <span>Auto-generated recurring visit</span></div>}
           {f.type !== 'estimate' && <JobBilling jobId={job.id} dirty={dirty} />}
+          {f.type !== 'estimate' && <JobCosts jobId={job.id} />}
           {client?.address && (
             <a className="btn btn-primary btn-sm" href={directionsUrl(client.address)} target="_blank" rel="noreferrer" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}><Icon.navigation /> Directions</a>
           )}

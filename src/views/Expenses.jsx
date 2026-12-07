@@ -3,7 +3,7 @@ import { Icon } from '../components/icons'
 import { Kpi } from '../components/ui'
 import ExpenseModal from '../components/ExpenseModal'
 import { money } from '../lib/format'
-import { fmtDate } from '../lib/format'
+import { fmtDate, fmtPO } from '../lib/format'
 import { freqLabel } from '../lib/store'
 import {
   EXPENSE_CATEGORIES, categoryColor, expenseMonthly,
@@ -99,12 +99,12 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
                       {fmtDate(e.date)}
                       {e.recurring && <span className="badge recurring" style={{ marginLeft: 8 }}><Icon.repeat style={{ width: 11, height: 11 }} /> {freqLabel(e.frequency)}</span>}
                     </td>
-                    <td>{e.vendor || <span style={{ color: 'var(--muted)' }}>—</span>}{e.note && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{e.note}</div>}</td>
+                    <td>{e.vendor || <span style={{ color: 'var(--muted)' }}>—</span>}{(e.note || e.quantity) && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{[e.quantity ? (e.category === 'Dump / Disposal' ? `${e.quantity} trip${e.quantity !== 1 ? 's' : ''}` : `×${e.quantity}`) : '', e.note].filter(Boolean).join(' · ')}</div>}</td>
                     <td><CatBadge category={e.category} /></td>
                     <td>
                       {client ? (
                         <span className={onOpenClient ? '' : ''} onClick={onOpenClient ? () => onOpenClient(client.id) : undefined} style={onOpenClient ? { cursor: 'pointer', color: 'var(--green)', fontWeight: 600 } : undefined}>
-                          {client.name}{job ? <span style={{ color: 'var(--muted)', fontWeight: 400 }}> · {fmtDate(job.date)}</span> : ''}
+                          {client.name}{job ? <span style={{ color: 'var(--muted)', fontWeight: 400 }}> · {job.poNumber != null ? `${fmtPO(job.poNumber)} · ` : ''}{fmtDate(job.date)}</span> : ''}
                         </span>
                       ) : <span style={{ color: 'var(--muted)' }}>General</span>}
                     </td>
