@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Icon } from './icons'
 import { money, fmtPO } from '../lib/format'
 import { googleCalendarUrl, downloadICS } from '../lib/calendar'
@@ -7,10 +7,11 @@ import { useStore } from '../lib/store'
 import HoursField from './HoursField'
 import JobBilling from './JobBilling'
 import JobCosts from './JobCosts'
+import { jobPO } from '../lib/costing'
 
 // Edit a single job (used by both Schedule and Metrics day panels).
 export default function JobDetail({ job, client, onClose, onDelete, updateJob, onOpenClient }) {
-  const { jobs } = useStore()
+  const { jobs, clients, ensureServicePO } = useStore()
   const [f, setF] = useState({ title: job.title || '', date: job.date, time: job.time || '08:00', duration: job.duration || 60, amount: job.amount ?? 0, notes: job.notes || '', type: job.type || 'project' })
   const [dirty, setDirty] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -32,7 +33,10 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
     onClose()
   }
 
-  const po = jobs.find((j) => j.id === job.id)?.poNumber ?? job.poNumber
+  const live = jobs.find((j) => j.id === job.id) || job
+  const po = jobPO(live, clients) // shared project/service PO, else the job's own
+  // a brand-new project or service gets its PO from the database the first time it's opened
+  useEffect(() => { if (live.serviceId) ensureServicePO(live.clientId, live.serviceId) }, [job.id])
   const copyPO = () => {
     try { navigator.clipboard.writeText(fmtPO(po)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ }
   }

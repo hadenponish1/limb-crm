@@ -3,6 +3,7 @@ import { Icon } from './icons'
 import { isoLocal } from '../lib/store'
 import { EXPENSE_CATEGORIES } from '../lib/expenses'
 import { fmtDate, fmtPO, parsePO } from '../lib/format'
+import { HOUSE_PO, jobPO, lineLabel, resolvePO } from '../lib/costing'
 import FrequencyPicker from './FrequencyPicker'
 import ClientSearchSelect from './ClientSearchSelect'
 
@@ -19,18 +20,28 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
   const [linked, setLinked] = useState(!!editing?.clientId)
   const [clientId, setClientId] = useState(editing?.clientId || '')
   const [jobId, setJobId] = useState(editing?.jobId || '')
+  const [serviceId, setServiceId] = useState(editing?.serviceId || '')
 
   const clientJobs = clientId ? jobs.filter((j) => j.clientId === clientId).sort((a, b) => (b.date || '').localeCompare(a.date || '')) : []
 
-  // Type the PO from a receipt (e.g. "PO-1043") to link the expense to that job + client.
-  const [poText, setPoText] = useState(() => fmtPO(jobs.find((j) => j.id === editing?.jobId)?.poNumber))
+  // Type the PO from a receipt (e.g. "PO-1043"): links the expense to that project /
+  // service / job and its client, or files it as overhead for the house PO (PO-1000).
+  const [poText, setPoText] = useState(() => {
+    if (!editing) return ''
+    const line = editing.serviceId && clients.find((c) => c.id === editing.clientId)?.services?.find((x) => x.id === editing.serviceId)
+    if (line?.poNumber != null) return fmtPO(line.poNumber)
+    const j = jobs.find((x) => x.id === editing.jobId)
+    return j ? fmtPO(jobPO(j, clients)) : ''
+  })
   const poNum = parsePO(poText)
-  const poJob = poNum != null ? jobs.find((j) => j.poNumber === poNum) : null
+  const poHit = resolvePO(poNum, { clients, jobs })
   const onPO = (text) => {
     setPoText(text)
-    const n = parsePO(text)
-    const j = n != null ? jobs.find((x) => x.poNumber === n) : null
-    if (j) { setLinked(true); setClientId(j.clientId); setJobId(j.id) }
+    const hit = resolvePO(parsePO(text), { clients, jobs })
+    if (!hit) return
+    if (hit.kind === 'house') { setLinked(false); setClientId(''); setServiceId(''); setJobId('') }
+    else if (hit.kind === 'service') { setLinked(true); setClientId(hit.client.id); setServiceId(hit.line.id); setJobId('') }
+    else { setLinked(true); setClientId(hit.job.clientId); setServiceId(''); setJobId(hit.job.id) }
   }
 
   function submit(e) {
@@ -45,6 +56,7 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
       frequency: recurring ? frequency : null,
       clientId: linked ? (clientId || null) : null,
       jobId: linked ? (jobId || null) : null,
+      serviceId: linked ? (serviceId || null) : null,
     }
     if (isEdit) updateExpense(editing.id, payload)
     else addExpense(payload)
@@ -93,13 +105,14 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
 
           {!recurring && (
             <div className="field">
-              <label>Job PO <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional, from the receipt)</span></label>
-              <input value={poText} onChange={(e) => onPO(e.target.value)} placeholder="e.g. PO-1043" />
+              <label>PO <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional, from the receipt)</span></label>
+              <input value={poText} onChange={(e) => onPO(e.target.value)} placeholder={`e.g. PO-1043, or ${fmtPO(HOUSE_PO)} for overhead`} />
               {poNum != null && (
-                <div className="page-sub" style={{ fontSize: 12, marginTop: 6, color: poJob ? 'var(--green)' : '#9a3b2e' }}>
-                  {poJob
-                    ? <>Linked to {clients.find((c) => c.id === poJob.clientId)?.name || 'client'} · {poJob.title || 'Job'} · {fmtDate(poJob.date)}</>
-                    : <>No job has {fmtPO(poNum)}.</>}
+                <div className="page-sub" style={{ fontSize: 12, marginTop: 6, color: poHit ? 'var(--green)' : '#9a3b2e' }}>
+                  {!poHit && <>Nothing has {fmtPO(poNum)}.</>}
+                  {poHit?.kind === 'house' && <>House PO: filed as overhead (not tied to a job).</>}
+                  {poHit?.kind === 'service' && <>Linked to {poHit.client.name} · {lineLabel(poHit.line)} ({poHit.line.type === 'recurring' ? 'all visits' : 'whole project'})</>}
+                  {poHit?.kind === 'job' && <>Linked to {poHit.client?.name || 'client'} · {poHit.job.title || 'Job'} · {fmtDate(poHit.job.date)}</>}
                 </div>
               )}
             </div>
@@ -108,7 +121,7 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
           <div className="field">
             <label>Link</label>
             <div className="seg">
-              <button type="button" className={!linked ? 'on' : ''} onClick={() => setLinked(false)}>General</button>
+              <button type="button" className={!linked ? 'on' : ''} onClick={() => setLinked(false)}>Overhead ({fmtPO(HOUSE_PO)})</button>
               <button type="button" className={linked ? 'on' : ''} onClick={() => setLinked(true)} disabled={!clients.length}>Tie to a client</button>
             </div>
           </div>
@@ -117,14 +130,14 @@ export default function ExpenseModal({ clients = [], jobs = [], editing, onClose
             <>
               <div className="field">
                 <label>Client</label>
-                <ClientSearchSelect clients={clients} value={clientId} onChange={(id) => { setClientId(id); setJobId('') }} />
+                <ClientSearchSelect clients={clients} value={clientId} onChange={(id) => { setClientId(id); setJobId(''); setServiceId('') }} />
               </div>
               {clientJobs.length > 0 && (
                 <div className="field">
                   <label>Job <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional)</span></label>
-                  <select value={jobId} onChange={(e) => setJobId(e.target.value)}>
-                    <option value="">— whole account —</option>
-                    {clientJobs.map((j) => <option key={j.id} value={j.id}>{j.poNumber != null ? `${fmtPO(j.poNumber)} · ` : ''}{fmtDate(j.date)} · {j.title || 'Job'}</option>)}
+                  <select value={jobId} onChange={(e) => { setJobId(e.target.value); setServiceId(jobs.find((j) => j.id === e.target.value)?.serviceId || '') }}>
+                    <option value="">{serviceId ? '— whole project / service —' : '— whole account —'}</option>
+                    {clientJobs.map((j) => <option key={j.id} value={j.id}>{jobPO(j, clients) != null ? `${fmtPO(jobPO(j, clients))} · ` : ''}{fmtDate(j.date)} · {j.title || 'Job'}</option>)}
                   </select>
                 </div>
               )}

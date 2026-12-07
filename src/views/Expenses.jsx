@@ -5,6 +5,7 @@ import ExpenseModal from '../components/ExpenseModal'
 import { money } from '../lib/format'
 import { fmtDate, fmtPO } from '../lib/format'
 import { freqLabel } from '../lib/store'
+import { HOUSE_PO, jobPO, lineLabel } from '../lib/costing'
 import {
   EXPENSE_CATEGORIES, categoryColor, expenseMonthly,
   monthlyRecurringExpense, expensesThisMonth, categoryTotalsYTD,
@@ -29,6 +30,8 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
 
   const byClient = Object.fromEntries(clients.map((c) => [c.id, c]))
   const byJob = Object.fromEntries(jobs.map((j) => [j.id, j]))
+  const [copied, setCopied] = useState(false)
+  const copyHouse = () => { try { navigator.clipboard.writeText(fmtPO(HOUSE_PO)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ } }
 
   const mre = monthlyRecurringExpense(expenses)
   const thisMonth = expensesThisMonth(expenses)
@@ -64,6 +67,13 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
         <Kpi label="Top category" value={catYTD[0]?.name || '—'} icon="tag" meta={<span style={{ color: 'var(--muted)' }}>{catYTD[0] ? `${money(catYTD[0].value)} YTD` : 'no spend yet'}</span>} />
       </div>
 
+      <div className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 13 }}>
+        <span><b>House PO</b> for overhead (gas, trimmer string, equipment, anything not for one job):</span>
+        <button type="button" className="po-chip" style={{ marginTop: 0 }} onClick={copyHouse} title="Copy — give this at checkout for overhead purchases">
+          {fmtPO(HOUSE_PO)} <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+
       <div className="card">
         <div className="card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -93,6 +103,9 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
               {sorted.map((e) => {
                 const client = e.clientId ? byClient[e.clientId] : null
                 const job = e.jobId ? byJob[e.jobId] : null
+                const line = e.serviceId ? client?.services?.find((x) => x.id === e.serviceId) : null
+                const po = line?.poNumber ?? (job ? jobPO(job, clients) : null)
+                const what = line ? lineLabel(line) : job ? fmtDate(job.date) : ''
                 return (
                   <tr key={e.id}>
                     <td style={{ whiteSpace: 'nowrap' }}>
@@ -104,9 +117,9 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
                     <td>
                       {client ? (
                         <span className={onOpenClient ? '' : ''} onClick={onOpenClient ? () => onOpenClient(client.id) : undefined} style={onOpenClient ? { cursor: 'pointer', color: 'var(--green)', fontWeight: 600 } : undefined}>
-                          {client.name}{job ? <span style={{ color: 'var(--muted)', fontWeight: 400 }}> · {job.poNumber != null ? `${fmtPO(job.poNumber)} · ` : ''}{fmtDate(job.date)}</span> : ''}
+                          {client.name}{(po != null || what) ? <span style={{ color: 'var(--muted)', fontWeight: 400 }}> · {[po != null ? fmtPO(po) : '', what].filter(Boolean).join(' · ')}</span> : ''}
                         </span>
-                      ) : <span style={{ color: 'var(--muted)' }}>General</span>}
+                      ) : <span style={{ color: 'var(--muted)' }}>Overhead{!e.recurring ? ` · ${fmtPO(HOUSE_PO)}` : ''}</span>}
                     </td>
                     <td className="money" style={{ textAlign: 'right' }}>
                       {money(e.amount)}

@@ -156,11 +156,11 @@ const invoiceToRow = (i) => ({ id: i.id, client_id: i.clientId, job_id: i.jobId,
 const INVOICE_COLS = { status: 'status', method: 'method', paidAt: 'paid_at' }
 const invoicePatchToRow = (patch) => { const r = {}; for (const k in patch) if (INVOICE_COLS[k]) r[INVOICE_COLS[k]] = patch[k]; return r }
 
-const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null, quantity: r.quantity ?? null })
-// quantity is only sent when set, so expense writes keep working before
-// supabase/add-job-costing.sql adds the column.
-const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null }; if (e.quantity != null) r.quantity = e.quantity; return r }
-const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency', quantity: 'quantity' }
+const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null, quantity: r.quantity ?? null, serviceId: r.service_id || null })
+// quantity / service_id are only sent when set, so expense writes keep working before
+// supabase/add-job-costing.sql adds those columns.
+const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null }; if (e.quantity != null) r.quantity = e.quantity; if (e.serviceId) r.service_id = e.serviceId; return r }
+const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency', quantity: 'quantity', serviceId: 'service_id' }
 const expensePatchToRow = (patch) => { const r = {}; for (const k in patch) if (EXPENSE_COLS[k]) r[EXPENSE_COLS[k]] = patch[k]; return r }
 
 const rowToTimeOff = (r) => ({ id: r.id, title: r.title || '', type: r.type || 'vacation', start: r.start_date, end: r.end_date })
@@ -175,15 +175,24 @@ let loading = isCloud
 let loadStarted = false
 
 function notify() { listeners.forEach((l) => l()) }
-// Demo mode has no database sequence, so number any job without a PO here
-// (oldest first, continuing after the highest PO in use).
+// Demo mode has no database sequence, so number any job or service without a PO
+// here, continuing after the highest PO in use (PO-1000 stays the house PO).
 function assignLocalPOs() {
-  const missing = state.jobs.filter((j) => j.poNumber == null)
-  if (!missing.length) return
-  let next = state.jobs.reduce((mx, j) => Math.max(mx, j.poNumber || 0), 1000)
+  const jobsMissing = state.jobs.filter((j) => j.poNumber == null)
+  const linesMissing = state.clients.some((c) => (c.services || []).some((s) => s.poNumber == null))
+  if (!jobsMissing.length && !linesMissing) return
+  let next = 1000
+  state.jobs.forEach((j) => { next = Math.max(next, j.poNumber || 0) })
+  state.clients.forEach((c) => (c.services || []).forEach((s) => { next = Math.max(next, s.poNumber || 0) }))
   const po = {}
-  missing.sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach((j) => { po[j.id] = ++next })
-  state = { ...state, jobs: state.jobs.map((j) => (po[j.id] ? { ...j, poNumber: po[j.id] } : j)) }
+  jobsMissing.sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach((j) => { po[j.id] = ++next })
+  state = {
+    ...state,
+    jobs: state.jobs.map((j) => (po[j.id] ? { ...j, poNumber: po[j.id] } : j)),
+    clients: state.clients.map((c) => ((c.services || []).some((s) => s.poNumber == null)
+      ? { ...c, services: c.services.map((s) => (s.poNumber == null ? { ...s, poNumber: ++next } : s)) }
+      : c)),
+  }
 }
 
 function commit() {
@@ -248,6 +257,10 @@ const cloud = {
   updateTimeOff: (id, patch) => supabase.from('time_off').update(timeOffPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
   deleteTimeOff: (id) => supabase.from('time_off').delete().eq('id', id).then(({ error }) => error && console.error(error)),
 }
+
+// Services (projects / recurring) get their PO from the database's next_po() the
+// first time a job card needs it; this stops two cards asking at once.
+const poPending = new Set()
 
 // Call the stripe-invoice Edge Function (supabase/functions/stripe-invoice). It holds the
 // Stripe secret key, checks the signed-in user, and re-reads jobs/clients from the DB.
@@ -607,6 +620,22 @@ export function useStore() {
     commit(); if (isCloud) cloud.updateJob(id, { completedAt })
   }
 
+  // Give a project / recurring service its shared PO if it doesn't have one yet.
+  const ensureServicePO = useCallback(async (clientId, serviceId) => {
+    const lineOf = () => state.clients.find((c) => c.id === clientId)?.services?.find((s) => s.id === serviceId)
+    const line = lineOf()
+    if (!line || line.poNumber != null || poPending.has(serviceId)) return
+    if (!isCloud) { commit(); return } // assignLocalPOs numbers it
+    poPending.add(serviceId)
+    try {
+      const { data, error } = await supabase.rpc('next_po')
+      if (error || data == null) { console.warn('PO not assigned (run supabase/add-job-costing.sql):', error?.message); return }
+      if (lineOf()?.poNumber != null) return
+      state = { ...state, clients: state.clients.map((c) => (c.id !== clientId ? c : { ...c, services: c.services.map((s) => (s.id === serviceId ? { ...s, poNumber: data } : s)) })) }
+      commit(); persistClient(clientId)
+    } finally { poPending.delete(serviceId) }
+  }, [])
+
   const markJobComplete = useCallback((id) => setCompleted(id, new Date().toISOString()), [])
   const undoJobComplete = useCallback((id) => setCompleted(id, null), [])
 
@@ -676,6 +705,6 @@ export function useStore() {
     addJob, deleteJob, updateJob, generateSeries, previewRecurring, generateRecurring, previewExtendThrough, extendRecurringThrough, rescheduleSeries, bulkImport, reset,
     addExpense, updateExpense, deleteExpense,
     addTimeOff, updateTimeOff, deleteTimeOff,
-    markJobComplete, undoJobComplete, createInvoice, recordPayment, markInvoicePaid, voidInvoice,
+    ensureServicePO, markJobComplete, undoJobComplete, createInvoice, recordPayment, markInvoicePaid, voidInvoice,
   }
 }

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Icon } from './icons'
 import { useStore, isoLocal } from '../lib/store'
-import { money2 } from '../lib/format'
+import { money2, fmtDate } from '../lib/format'
 import { EXPENSE_CATEGORIES, categoryColor } from '../lib/expenses'
+import { costScope, lineLabel } from '../lib/costing'
 
 const STORES = ['Home Depot', "Lowe's", 'SiteOne']
 const DUMP_CAT = 'Dump / Disposal'
@@ -11,34 +12,42 @@ const DUMP_CAT = 'Dump / Disposal'
 const remember = (k, fallback) => { try { return localStorage.getItem(k) ?? fallback } catch { return fallback } }
 const keep = (k, v) => { try { localStorage.setItem(k, v) } catch { /* ignore */ } }
 
-// "Job costs" section of the job card: expenses + dump trips logged against this job,
-// and price − costs = profit. Each entry is a normal expense (linked to the job), so it
-// also counts in the Expenses tab and net profit.
+const nextDay = (iso) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + 1); return isoLocal(d) }
+
+// Costs section of the job card. For a project it covers every day of the project, for a
+// recurring service every visit, otherwise just this job — all sharing one PO. Costs are
+// logged on the day you bought them and roll up here: price − costs = profit. Each entry
+// is a normal expense, so it also counts in the Expenses tab and net profit.
 export default function JobCosts({ jobId }) {
-  const { jobs, expenses = [], addExpense, deleteExpense } = useStore()
-  const [adding, setAdding] = useState(null) // 'expense' | 'dump' | null
+  const { jobs, clients, expenses = [], addExpense, deleteExpense, addJob } = useStore()
+  const [adding, setAdding] = useState(null) // 'expense' | 'dump' | 'day' | null
   const [f, setF] = useState({})
+  const [added, setAdded] = useState('')
   const job = jobs.find((j) => j.id === jobId)
   if (!job || job.type === 'estimate') return null
 
-  const costs = expenses.filter((e) => e.jobId === job.id && !e.recurring).sort((a, b) => (a.date || '').localeCompare(b.date || ''))
-  const total = costs.reduce((s, e) => s + (Number(e.amount) || 0), 0)
-  const price = Number(job.amount) || 0
+  const { kind, line, costs, total, price, priceLabel, dayIndex, dayCount, dayOf, scopeJobs } = costScope(job, { clients, jobs, expenses })
   const profit = price - total
   const margin = price > 0 ? Math.round((profit / price) * 100) : null
+  const title = kind === 'project' ? 'Project costs' : kind === 'recurring' ? 'Service costs' : 'Job costs'
+  const subtitle = kind === 'project' ? `${lineLabel(line)} · Day ${dayIndex} of ${dayCount}` : kind === 'recurring' ? `${lineLabel(line)} · all visits` : ''
 
-  const open = (kind) => {
-    setAdding(kind)
-    setF(kind === 'dump'
-      ? { trips: '1', fee: remember('limb:dumpFee', ''), site: remember('limb:dumpSite', ''), date: job.date }
-      : { amount: '', category: 'Materials', vendor: '', date: isoLocal(new Date()), note: '' })
+  const open = (k) => {
+    setAdding(k); setAdded('')
+    if (k === 'dump') setF({ trips: '1', fee: remember('limb:dumpFee', ''), site: remember('limb:dumpSite', ''), date: job.date })
+    else if (k === 'day') setF({ date: nextDay(scopeJobs[scopeJobs.length - 1]?.date || job.date), time: job.time || '08:00' })
+    else setF({ amount: '', category: 'Materials', vendor: '', date: isoLocal(new Date()), note: '' })
   }
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }))
-  const base = { clientId: job.clientId, jobId: job.id, recurring: false, frequency: null }
+  const base = { clientId: job.clientId, serviceId: line?.id || null, jobId: job.id, recurring: false, frequency: null }
 
   const save = (e) => {
     e.preventDefault()
-    if (adding === 'dump') {
+    if (adding === 'day') {
+      // $0 so the project isn't counted twice; the amount lives on the day you invoice
+      addJob({ clientId: job.clientId, serviceId: line.id, title: job.title, date: f.date, time: f.time, duration: job.duration || 60, amount: 0, type: 'project', notes: '' })
+      setAdded(`Day ${dayCount + 1} added for ${fmtDate(f.date)}.`)
+    } else if (adding === 'dump') {
       const trips = Math.max(1, Math.round(Number(f.trips) || 1))
       const fee = Number(f.fee) || 0
       addExpense({ ...base, amount: Math.round(trips * fee * 100) / 100, category: DUMP_CAT, date: f.date, vendor: f.site.trim() || 'Dump', note: '', quantity: trips })
@@ -52,18 +61,19 @@ export default function JobCosts({ jobId }) {
   return (
     <div className="billing">
       <div className="billing-head">
-        <span className="section-label" style={{ margin: 0 }}>Job costs</span>
+        <span className="section-label" style={{ margin: 0 }}>{title}</span>
         {costs.length > 0 && <span className="money" style={{ fontSize: 13 }}>{money2(total)}</span>}
       </div>
+      {subtitle && <div className="billing-note" style={{ marginTop: -4 }}>{subtitle}</div>}
 
-      {costs.length === 0 && !adding && <div className="billing-note">No costs logged yet. Add materials, dump trips, or other spend for this job.</div>}
+      {costs.length === 0 && !adding && <div className="billing-note">No costs logged yet. Add materials, dump trips, or other spend{kind === 'job' ? ' for this job' : kind === 'project' ? ' on any day of this project' : ' for this service'}.</div>}
       {costs.map((e) => (
         <div key={e.id} className="cost-row">
           <span className="cost-dot" style={{ background: categoryColor(e.category) }} />
           <span className="cost-what">
             <b>{e.vendor || e.category}</b>
             <span className="cost-sub">
-              {e.category}
+              {fmtDate(e.date)}{kind === 'project' && dayOf[e.jobId] ? ` · Day ${dayOf[e.jobId]}` : ''} · {e.category}
               {e.category === DUMP_CAT && e.quantity ? ` · ${e.quantity} trip${e.quantity !== 1 ? 's' : ''}` : e.quantity ? ` · ×${e.quantity}` : ''}
               {e.note ? ` · ${e.note}` : ''}
             </span>
@@ -77,7 +87,16 @@ export default function JobCosts({ jobId }) {
 
       {adding ? (
         <form className="pay-picker" onSubmit={save}>
-          {adding === 'dump' ? (
+          {adding === 'day' ? (
+            <>
+              <span>Add another day to this project</span>
+              <div className="field-row" style={{ marginBottom: 0 }}>
+                <div className="field"><label>Date</label><input type="date" value={f.date} onChange={set('date')} required autoFocus /></div>
+                <div className="field"><label>Start time</label><input type="time" value={f.time} onChange={set('time')} /></div>
+              </div>
+              <span className="billing-note" style={{ fontWeight: 400 }}>Same PO, same length as this day. It's added at $0 so the project isn't counted twice. Put the amount on the day you invoice.</span>
+            </>
+          ) : adding === 'dump' ? (
             <>
               <span>Dump trip</span>
               <div className="field-row" style={{ marginBottom: 0 }}>
@@ -116,12 +135,14 @@ export default function JobCosts({ jobId }) {
         <div className="billing-actions">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('expense')}><Icon.plus /> Expense</button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('dump')}><Icon.plus /> Dump trip</button>
+          {kind === 'project' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => open('day')}><Icon.calendar /> Add day</button>}
         </div>
       )}
+      {added && <div className="billing-note" style={{ color: 'var(--green)' }}>{added}</div>}
 
       {(costs.length > 0 || price > 0) && (
         <div className="cost-summary">
-          <span>Price <b>{money2(price)}</b></span>
+          <span>{priceLabel} <b>{money2(price)}</b></span>
           <span>− Costs <b>{money2(total)}</b></span>
           <span>= Profit <b style={{ color: profit < 0 ? '#9a3b2e' : 'var(--green)' }}>{money2(profit)}</b>{margin != null && <span style={{ color: 'var(--muted)' }}> ({margin}%)</span>}</span>
         </div>
