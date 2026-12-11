@@ -17,7 +17,7 @@ create table if not exists invoices (
   number text,                        -- Stripe invoice number
   amount numeric not null default 0,
   status text not null default 'open', -- open | paid | void | uncollectible
-  method text,                        -- stripe | cash | check | venmo | other
+  method text,                        -- stripe | cash | check | venmo | taskrabbit | other
   hosted_url text,                    -- Stripe's hosted invoice / receipt page
   due_date date,
   paid_at timestamptz,

@@ -5,6 +5,7 @@ export const PAY_METHODS = [
   { id: 'cash', label: 'Cash' },
   { id: 'check', label: 'Check' },
   { id: 'venmo', label: 'Venmo / Zelle' },
+  { id: 'taskrabbit', label: 'TaskRabbit' },
   { id: 'other', label: 'Other' },
 ]
 export const methodLabel = (id) => (id === 'stripe' ? 'Stripe' : PAY_METHODS.find((m) => m.id === id)?.label || 'Other')
