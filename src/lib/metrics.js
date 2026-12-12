@@ -14,7 +14,7 @@ export function clientMRR(c) {
 export function clientWonProjects(c) {
   return projectLines(c).filter((l) => l.stage === 'won').reduce((s, l) => s + (Number(l.amount) || 0), 0)
 }
-// Open quotes (estimates not yet won or lost). Legacy lines with no stage count as quoted.
+// Open quotes (sent, not yet won or lost). Drafts don't count until they're sent. Legacy lines with no stage count as quoted.
 export const isOpenQuote = (l) => (l.stage || 'quoted') === 'quoted'
 export function clientQuotedProjects(c) {
   return projectLines(c).filter(isOpenQuote).reduce((s, l) => s + (Number(l.amount) || 0), 0)
@@ -27,7 +27,7 @@ export function weightedPipeline(clients) {
   return clients.reduce((s, c) => s + projectLines(c).filter(isOpenQuote).reduce((a, l) => a + quoteWeighted(l), 0), 0)
 }
 
-// Flat rows for the Quotes view. stage: 'quoted' | 'won' | 'lost' | 'all'.
+// Flat rows for the Quotes view. stage: 'draft' | 'quoted' | 'won' | 'lost' | 'all'.
 export function quoteRows(clients, stage = 'quoted') {
   const rows = []
   clients.forEach((c) => projectLines(c).forEach((l) => {
@@ -172,7 +172,7 @@ export function revenueTimeline(jobs, clients) {
     let val = 0
     if (l.stage === 'won') val = Math.max(0, (l.amount || 0) - (bookedByService[l.id] || 0))
     else if ((l.stage || 'quoted') === 'quoted') val = quoteWeighted(l)
-    else return // lost quotes don't forecast
+    else return // drafts and lost quotes don't forecast
     if (val <= 0) return
     let mIdx = curIdx + 1
     if (l.startDate) { const [yy, mm] = l.startDate.split('-').map(Number); if (yy && mm) mIdx = yy * 12 + (mm - 1) }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Icon } from './../components/icons'
-import { Kpi } from '../components/ui'
+import { Kpi, StageBadge } from '../components/ui'
 import QuoteModal from '../components/QuoteModal'
 import JobModal from '../components/JobModal'
 import { money } from '../lib/format'
@@ -8,6 +8,7 @@ import { quoteRows, weightedPipeline } from '../lib/metrics'
 import { createEstimateSheet, estimatePayload, hasEstimateWebhook, newEstimateId } from '../lib/estimates'
 
 const FILTERS = [
+  { id: 'draft', label: 'Draft' },
   { id: 'quoted', label: 'Open' },
   { id: 'won', label: 'Won' },
   { id: 'lost', label: 'Lost' },
@@ -17,12 +18,6 @@ const FILTERS = [
 function fmtStart(iso) {
   if (!iso) return <span style={{ color: 'var(--muted)' }}>—</span>
   return new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' })
-}
-
-const STAGE_BADGE = {
-  quoted: { cls: 'lead', text: 'Quoted' },
-  won: { cls: 'active', text: 'Won' },
-  lost: { cls: 'src', text: 'Lost' },
 }
 
 export default function Quotes({ clients, timeOff = [], addClient, upsertService, removeService, addJob, generateSeries, onOpenClient }) {
@@ -36,6 +31,7 @@ export default function Quotes({ clients, timeOff = [], addClient, upsertService
   const rows = quoteRows(clients, filter)
   const openPipeline = weightedPipeline(clients)
   const openRows = quoteRows(clients, 'quoted')
+  const drafts = quoteRows(clients, 'draft')
   const openPotential = openRows.reduce((s, r) => s + r.amount, 0)
 
   const sorted = [...rows].sort((a, b) => {
@@ -75,15 +71,16 @@ export default function Quotes({ clients, timeOff = [], addClient, upsertService
   return (
     <div className="stack">
       <div className="grid kpi-grid">
-        <Kpi label="Open estimates" value={openRows.length} icon="quote" meta={<span style={{ color: 'var(--muted)' }}>awaiting a yes/no</span>} />
+        <Kpi label="Drafts" value={drafts.length} icon="pencil" meta={<span style={{ color: 'var(--muted)' }}>{money(drafts.reduce((s, r) => s + r.amount, 0))} not sent yet</span>} />
+        <Kpi label="Open estimates" value={openRows.length} icon="quote" meta={<span style={{ color: 'var(--muted)' }}>sent, awaiting a yes/no</span>} />
         <Kpi label="Weighted pipeline" value={money(openPipeline)} icon="trend" meta={<span style={{ color: 'var(--muted)' }}>by your confidence · in projections</span>} />
         <Kpi label="Potential value" value={money(openPotential)} icon="dollar" meta={<span style={{ color: 'var(--muted)' }}>if every open quote lands</span>} />
       </div>
 
       <div className="card">
         <div className="card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div className="seg">
-            {FILTERS.map((f) => <button key={f.id} className={filter === f.id ? 'on' : ''} onClick={() => setFilter(f.id)}>{f.label}</button>)}
+          <div className="seg seg-tabs">
+            {FILTERS.map((f) => <button key={f.id} className={filter === f.id ? 'on' : ''} onClick={() => setFilter(f.id)}>{f.label}{f.id === 'draft' && drafts.length ? ` (${drafts.length})` : f.id === 'quoted' && openRows.length ? ` (${openRows.length})` : ''}</button>)}
           </div>
           <button className="btn btn-primary" onClick={() => setModal({ editing: null })}><Icon.plus /> New estimate</button>
         </div>
@@ -130,9 +127,10 @@ export default function Quotes({ clients, timeOff = [], addClient, upsertService
                     {money(r.amount)}
                     {r.stage === 'quoted' && <div style={{ fontSize: 12, color: 'var(--muted)' }}>≈ {money(r.weighted)} weighted</div>}
                   </td>
-                  {filter === 'all' && <td><span className={`badge ${STAGE_BADGE[r.stage].cls}`}>{STAGE_BADGE[r.stage].text}</span></td>}
+                  {filter === 'all' && <td><StageBadge stage={r.stage} /></td>}
                   <td>
-                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
+                      {r.stage === 'draft' && <button className="btn btn-sm btn-primary" title="Move to Open and record today as the sent date" onClick={() => setStage(r, 'quoted')}>Mark sent</button>}
                       {r.stage === 'quoted' && <button className="btn btn-sm btn-primary" onClick={() => markWon(r)}>Mark won</button>}
                       {r.stage === 'quoted' && <button className="btn btn-sm btn-ghost" onClick={() => setStage(r, 'lost')}>Lost</button>}
                       {r.stage === 'won' && <button className="btn btn-sm btn-primary" onClick={() => setSchedule(r)}>Schedule</button>}
@@ -154,7 +152,7 @@ export default function Quotes({ clients, timeOff = [], addClient, upsertService
               ))}
               {sorted.length === 0 && (
                 <tr><td colSpan={filter === 'all' ? 7 : 6} className="empty" style={{ padding: 34 }}>
-                  {filter === 'quoted' ? 'No open estimates. Click “New estimate” to ballpark a project.' : `No ${filter === 'all' ? '' : filter + ' '}estimates yet.`}
+                  {filter === 'quoted' ? 'No open estimates. Drafts move here when you mark them sent.' : filter === 'draft' ? 'No drafts. Click “New estimate” to ballpark a project.' : `No ${filter === 'all' ? '' : filter + ' '}estimates yet.`}
                 </td></tr>
               )}
             </tbody>
@@ -162,7 +160,7 @@ export default function Quotes({ clients, timeOff = [], addClient, upsertService
         </div>
       </div>
 
-      {modal && <QuoteModal clients={clients} editing={modal.editing} onClose={() => setModal(null)} addClient={addClient} upsertService={upsertService} />}
+      {modal && <QuoteModal clients={clients} editing={modal.editing} onSaved={(stage) => { if (filter !== 'all') setFilter(stage) }} onClose={() => setModal(null)} addClient={addClient} upsertService={upsertService} />}
       {schedule && (
         <JobModal
           clients={clients}

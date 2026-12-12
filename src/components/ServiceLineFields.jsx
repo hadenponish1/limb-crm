@@ -22,7 +22,7 @@ export default function ServiceLineFields({ line, onChange }) {
             <Icon.repeat style={{ width: 14, height: 14, verticalAlign: '-2px', marginRight: 6 }} />Recurring
           </button>
           <button type="button" className={line.type === 'project' ? 'on' : ''}
-            onClick={() => onChange({ ...line, type: 'project', stage: line.stage || 'quoted' })}>
+            onClick={() => onChange({ ...line, type: 'project', stage: line.stage || 'draft' })}>
             <Icon.briefcase style={{ width: 14, height: 14, verticalAlign: '-2px', marginRight: 6 }} />Project
           </button>
         </div>
@@ -41,8 +41,10 @@ export default function ServiceLineFields({ line, onChange }) {
           <div className="field">
             <label>Stage</label>
             <select value={line.stage || 'quoted'} onChange={(e) => set('stage', e.target.value)}>
-              <option value="quoted">Quoted</option>
+              <option value="draft">Draft</option>
+              <option value="quoted">Open (sent)</option>
               <option value="won">Won</option>
+              <option value="lost">Lost</option>
             </select>
           </div>
         )}

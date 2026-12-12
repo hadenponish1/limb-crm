@@ -78,7 +78,7 @@ function RevenueStrip({ clients, jobs, go }) {
       <Stat label={`Booked in ${now.getFullYear()}`} value={money(ytd)} onClick={() => go('metrics')}
         note={<MonthBars jobs={jobs} now={now} />} />
       <Stat label="Quotes sent this month" value={q.sentMonth} onClick={() => go('quotes')}
-        note={`${money(q.sentMonthAmount)} quoted, ${q.sentLastMonth} sent last month`} />
+        note={`${money(q.sentMonthAmount)} quoted, ${q.drafts ? `${plural(q.drafts, 'draft')} not sent` : `${q.sentLastMonth} sent last month`}`} />
       <Stat label="Conversion rate" value={q.rate == null ? '–' : `${q.rate}%`} onClick={() => go('quotes')}
         note={q.rate == null ? 'No quotes sent yet this year' : `${q.wonYear} won of ${q.sentYear} sent in ${now.getFullYear()}`} />
       <Stat label="Open quotes" value={money(open.reduce((s, r) => s + r.amount, 0))} onClick={() => go('quotes')}

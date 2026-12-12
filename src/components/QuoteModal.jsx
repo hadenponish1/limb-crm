@@ -5,7 +5,7 @@ import ClientSearchSelect from './ClientSearchSelect'
 import AddressAutocomplete from './AddressAutocomplete'
 import { geocode } from '../lib/geocode'
 
-// Estimate creator/editor. A quote is a project service line with stage 'quoted'
+// Estimate creator/editor. A quote is a project service line with stage 'draft' or 'quoted' (sent)
 // plus a ballpark amount, an estimated start date, and a win-likelihood %.
 const CONFIDENCE = [
   { v: 25, label: '25% · long shot' },
@@ -17,7 +17,7 @@ const CONFIDENCE = [
 const PROJECT_FIRST = ['Landscape Design', 'Hardscape / Patio', 'Seasonal Cleanup', 'Sod / Lawn Install', 'Tree & Shrub Care', 'Mulch & Beds', 'Hauling / Trash Clean-out']
 const SVC_OPTIONS = [...PROJECT_FIRST, ...SERVICES.filter((s) => !PROJECT_FIRST.includes(s))]
 
-export default function QuoteModal({ clients, editing, onClose, addClient, upsertService }) {
+export default function QuoteModal({ clients, editing, onClose, onSaved, addClient, upsertService }) {
   const isEdit = !!editing
   const base = editing?.service
   const [target, setTarget] = useState(isEdit ? 'existing' : (clients.length ? 'existing' : 'new'))
@@ -33,6 +33,7 @@ export default function QuoteModal({ clients, editing, onClose, addClient, upser
   const [amount, setAmount] = useState(base?.amount != null ? String(base.amount) : '')
   const [startDate, setStartDate] = useState(base?.startDate || isoLocal(new Date()))
   const [confidence, setConfidence] = useState(base?.confidence ?? 50)
+  const [stage, setStage] = useState(isEdit ? (base.stage || 'quoted') : 'draft')
   const [saving, setSaving] = useState(false)
 
   const editClient = isEdit ? clients.find((c) => c.id === editing.clientId) : null
@@ -41,7 +42,7 @@ export default function QuoteModal({ clients, editing, onClose, addClient, upser
     e.preventDefault()
     setSaving(true)
     const line = {
-      service: svcName, type: 'project', stage: base?.stage || 'quoted',
+      service: svcName, type: 'project', stage,
       amount: Number(amount) || 0, startDate, confidence: Number(confidence), desc: desc.trim(),
     }
     if (isEdit) {
@@ -58,6 +59,7 @@ export default function QuoteModal({ clients, editing, onClose, addClient, upser
       })
     }
     setSaving(false)
+    onSaved?.(stage)
     onClose()
   }
 
@@ -115,6 +117,15 @@ export default function QuoteModal({ clients, editing, onClose, addClient, upser
           )}
 
           <div className="section-label" style={{ marginTop: 18 }}>The estimate</div>
+          {(stage === 'draft' || stage === 'quoted') && (
+            <div className="field">
+              <label>Status</label>
+              <div className="seg">
+                <button type="button" className={stage === 'draft' ? 'on' : ''} onClick={() => setStage('draft')}>Draft</button>
+                <button type="button" className={stage === 'quoted' ? 'on' : ''} onClick={() => setStage('quoted')}>Open (sent)</button>
+              </div>
+            </div>
+          )}
           <div className="field">
             <label>Type of work</label>
             <select value={svcName} onChange={(e) => setSvcName(e.target.value)}>{SVC_OPTIONS.map((s) => <option key={s}>{s}</option>)}</select>
@@ -133,7 +144,7 @@ export default function QuoteModal({ clients, editing, onClose, addClient, upser
               {CONFIDENCE.map((c) => <option key={c.v} value={c.v}>{c.label}</option>)}
             </select>
             <div className="page-sub" style={{ marginTop: 6, fontSize: 12 }}>
-              Projections count this quote at {confidence}% of {amount ? `$${Number(amount).toLocaleString()}` : 'its value'} in {startDate ? new Date(startDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'long' }) : 'its start month'}.
+              {stage === 'draft' ? 'Once sent, projections' : 'Projections'} count this quote at {confidence}% of {amount ? `$${Number(amount).toLocaleString()}` : 'its value'} in {startDate ? new Date(startDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'long' }) : 'its start month'}.
             </div>
           </div>
         </div>

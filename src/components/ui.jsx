@@ -23,10 +23,16 @@ export function StatusBadge({ status }) {
   return <span className={`badge dot ${status}`}>{status === 'lead' ? 'Lead' : 'Active'}</span>
 }
 
+export const QUOTE_STAGES = {
+  draft: { label: 'Draft', cls: 'draft' },
+  quoted: { label: 'Open', cls: 'lead' },
+  won: { label: 'Won', cls: 'active' },
+  lost: { label: 'Lost', cls: 'src' },
+}
+
 export function StageBadge({ stage }) {
-  return stage === 'won'
-    ? <span className="badge active">Won</span>
-    : <span className="badge lead">Quoted</span>
+  const s = QUOTE_STAGES[stage || 'quoted'] || QUOTE_STAGES.quoted
+  return <span className={`badge ${s.cls}`}>{s.label}</span>
 }
 
 export function SourceBadge({ source }) {

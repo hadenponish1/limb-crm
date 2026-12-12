@@ -147,6 +147,9 @@ export default function Clients({ clients, updateClient, deleteClient, deleteCli
                 const kind = clientKind(c)
                 const mrr = clientMRR(c)
                 const won = clientWonProjects(c)
+                const total = (lines) => lines.reduce((a, s) => a + Number(s.amount || 0), 0)
+                const draft = total((c.services || []).filter((s) => s.stage === 'draft'))
+                const quoted = total((c.services || []).filter((s) => s.stage !== 'draft' && s.stage !== 'lost'))
                 return (
                   <tr key={c.id} className={`click${checked.has(c.id) ? ' row-checked' : ''}`} onClick={() => setSelectedId(c.id)}>
                     <td onClick={(e) => e.stopPropagation()}>
@@ -176,7 +179,7 @@ export default function Clients({ clients, updateClient, deleteClient, deleteCli
                       {mrr > 0 && <span>{money(mrr)}<span style={{ color: 'var(--muted)', fontWeight: 400 }}>/mo</span></span>}
                       {mrr > 0 && won > 0 && <br />}
                       {won > 0 && <span style={{ color: 'var(--gold)' }}>{money(won)}<span style={{ color: 'var(--muted)', fontWeight: 400 }}> won</span></span>}
-                      {mrr === 0 && won === 0 && <span style={{ color: 'var(--muted)', fontWeight: 400 }}>{money((c.services || []).reduce((a, s) => a + Number(s.amount || 0), 0))} quoted</span>}
+                      {mrr === 0 && won === 0 && <span style={{ color: 'var(--muted)', fontWeight: 400 }}>{quoted > 0 || !draft ? `${money(quoted)} quoted` : `${money(draft)} draft`}</span>}
                     </td>
                     <td className="money" title="Lifetime value from completed jobs">{ltv[c.id] ? money(ltv[c.id]) : <span style={{ color: 'var(--muted)', fontWeight: 400 }}>—</span>}</td>
                     <td className="money" title="Average revenue per month since first job">{avgMo(c) ? <span>{money(avgMo(c))}<span style={{ color: 'var(--muted)', fontWeight: 400 }}>/mo</span></span> : <span style={{ color: 'var(--muted)', fontWeight: 400 }}>—</span>}</td>
