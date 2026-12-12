@@ -5,6 +5,7 @@ import { googleCalendarUrl, downloadICS } from '../lib/calendar'
 import { directionsUrl } from '../lib/maps'
 import { useStore } from '../lib/store'
 import HoursField from './HoursField'
+import MaterialsField from './MaterialsField'
 import JobBilling from './JobBilling'
 import JobCosts from './JobCosts'
 import { groupFor, jobPO } from '../lib/costing'
@@ -12,7 +13,7 @@ import { groupFor, jobPO } from '../lib/costing'
 // Edit a single job (used by both Schedule and Metrics day panels).
 export default function JobDetail({ job, client, onClose, onDelete, updateJob, onOpenClient }) {
   const { jobs, clients, ensureServicePO } = useStore()
-  const [f, setF] = useState({ title: job.title || '', date: job.date, time: job.time || '08:00', duration: job.duration || 60, amount: job.amount ?? 0, notes: job.notes || '', type: job.type || 'project' })
+  const [f, setF] = useState({ title: job.title || '', date: job.date, time: job.time || '08:00', duration: job.duration || 60, amount: job.amount ?? 0, notes: job.notes || '', type: job.type || 'project', materials: job.materials || null, materialsNote: job.materialsNote || '' })
   const [dirty, setDirty] = useState(false)
   const [copied, setCopied] = useState(false)
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setDirty(true) }
@@ -28,6 +29,11 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
     // only send notes when it changed, so time/amount edits don't require the
     // notes column to exist yet (supabase/add-job-notes.sql)
     if (f.notes !== (job.notes || '')) patch.notes = f.notes
+    // same for materials (supabase/add-job-materials.sql)
+    if (f.materials !== (job.materials || null) || f.materialsNote !== (job.materialsNote || '')) {
+      patch.materials = f.materials
+      patch.materialsNote = f.materials ? f.materialsNote.trim() : ''
+    }
     updateJob(job.id, patch)
     setDirty(false)
     onClose()
@@ -99,6 +105,11 @@ export default function JobDetail({ job, client, onClose, onDelete, updateJob, o
             </div>
           )}
           <div className="field"><label>Notes</label><textarea value={f.notes} onChange={set('notes')} rows={3} placeholder="e.g. mulch the front beds, pull weeds in back, gate code 1234" /></div>
+          {f.type !== 'estimate' && (
+            <MaterialsField status={f.materials} note={f.materialsNote}
+              onStatus={(materials) => { setF((p) => ({ ...p, materials })); setDirty(true) }}
+              onNote={(materialsNote) => { setF((p) => ({ ...p, materialsNote })); setDirty(true) }} />
+          )}
           {job.recurring && <div className="detail-row" style={{ color: 'var(--green)', borderBottom: 'none', paddingTop: 0 }}><Icon.repeat /> <span>Auto-generated recurring visit</span></div>}
           {f.type !== 'estimate' && <JobBilling jobId={job.id} dirty={dirty} />}
           {f.type !== 'estimate' && <JobCosts jobId={job.id} />}

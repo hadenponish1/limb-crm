@@ -101,7 +101,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main className={`main${tab === 'dashboard' ? ' main-board' : ''}`}>
         <div className="topbar">
           <div>
             <div className="page-title">{title}</div>

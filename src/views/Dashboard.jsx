@@ -1,142 +1,248 @@
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
-import { Kpi } from '../components/ui'
+import { useRef, useState } from 'react'
 import { Icon } from '../components/icons'
 import MonthCalendar from '../components/MonthCalendar'
-import { money } from '../lib/format'
-import { monthlyRecurring, bookedThisMonth, projectRevenue, counts } from '../lib/metrics'
+import JobDetail from '../components/JobDetail'
+import JobModal from '../components/JobModal'
+import DayPanel from '../components/DayPanel'
+import { money, fmtDate } from '../lib/format'
+import { isoLocal } from '../lib/store'
+import { bookedThisMonth, monthlyActual, quoteRows, revenueTimeline, weightedPipeline } from '../lib/metrics'
+import { needsMaterials, needsScheduling, quoteStats } from '../lib/quotes'
+import { billingBlocker, daysSince, readyToInvoice } from '../lib/billing'
 import { openTasks, dueStatus, dueLabel } from '../lib/tasks'
 
-export default function Dashboard({ clients, jobs, timeOff, go, onOpenClient, toggleTask }) {
-  const mrr = monthlyRecurring(clients)
-  const booked = bookedThisMonth(jobs)
-  const { series } = projectRevenue(clients, 6)
-  const c = counts(clients)
-  const proj6 = series.reduce((s, m) => s + m.total, 0)
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-  const byId = Object.fromEntries(clients.map((x) => [x.id, x]))
+// One-screen overview: money on top, then this week, to-dos, and what needs action.
+// On a desktop-sized window it fills the screen and each panel scrolls on its own.
+export default function Dashboard(store) {
+  const { clients, jobs, timeOff, invoices = [], go, onOpenClient, addJob, updateJob, deleteJob, upsertService, generateSeries } = store
+  const [detailId, setDetailId] = useState(null)
+  const [dayPanel, setDayPanel] = useState(null)
+  const [adding, setAdding] = useState(null) // { date } | { clientId, line }
+  const byId = Object.fromEntries(clients.map((c) => [c.id, c]))
+  const detail = jobs.find((j) => j.id === detailId)
 
   return (
-    <div className="stack">
-      <div className="grid kpi-grid">
-        <Kpi label="Booked this month" value={money(booked)} icon="dollar"
-          meta={<><Icon.trend style={{ width: 14, height: 14 }} className="up" /> <span className="up">from schedule</span></>} />
-        <Kpi label="Monthly recurring (MRR)" value={money(mrr)} icon="repeat"
-          meta={<button className="kpi-link" onClick={() => go('metrics', 'maintenance')}>{c.recurringClients} clients on maintenance →</button>} />
-        <Kpi label="Projected (6 mo)" value={money(proj6)} icon="trend"
-          meta={<span style={{ color: 'var(--muted)' }}>recurring + projects + pipeline</span>} />
-        <Kpi label="Active clients" value={c.active} icon="users"
-          meta={<span style={{ color: 'var(--muted)' }}>{c.leads} open leads</span>} />
-      </div>
+    <div className="board">
+      <RevenueStrip clients={clients} jobs={jobs} go={go} />
 
-      <ReminderWidget clients={clients} onOpenClient={onOpenClient} toggleTask={toggleTask} />
-
-      <div className="grid two-col">
-        <div className="card card-pad">
-          <div className="card-head">
-            <div className="card-title">Projected revenue — next 6 months</div>
-            <div className="legend">
-              <span><i style={{ background: '#6B7F65' }} />Recurring</span>
-              <span><i style={{ background: '#c99a4b' }} />Projects</span>
-              <span><i style={{ background: '#A8B89A' }} />Pipeline</span>
-            </div>
-          </div>
-          <ResponsiveContainer width="100%" height={260}>
-            <AreaChart data={series} margin={{ left: -12, right: 8, top: 6 }}>
-              <defs>
-                <linearGradient id="gRec" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6B7F65" stopOpacity={0.7} /><stop offset="100%" stopColor="#6B7F65" stopOpacity={0.05} /></linearGradient>
-                <linearGradient id="gProj" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#c99a4b" stopOpacity={0.7} /><stop offset="100%" stopColor="#c99a4b" stopOpacity={0.05} /></linearGradient>
-                <linearGradient id="gPipe" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#A8B89A" stopOpacity={0.6} /><stop offset="100%" stopColor="#A8B89A" stopOpacity={0.05} /></linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#eee6d6" vertical={false} />
-              <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#6c7568' }} axisLine={false} tickLine={false} />
-              <YAxis tick={{ fontSize: 12, fill: '#6c7568' }} axisLine={false} tickLine={false} tickFormatter={(v) => `$${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={(v, n) => [money(v), n]} contentStyle={{ borderRadius: 12, border: '1px solid #e4e0d3', fontSize: 13 }} />
-              <Area type="monotone" dataKey="recurring" stackId="1" stroke="#6B7F65" strokeWidth={2} fill="url(#gRec)" />
-              <Area type="monotone" dataKey="projects" stackId="1" stroke="#c99a4b" strokeWidth={2} fill="url(#gProj)" />
-              <Area type="monotone" dataKey="pipeline" stackId="1" stroke="#A8B89A" strokeWidth={2} fill="url(#gPipe)" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-
-        <div className="card card-pad">
-          <div className="card-head">
-            <div className="card-title">Service mix</div>
-          </div>
-          <MixBar recurring={c.recurring} project={c.project} />
-          <div style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <MixRow color="#6B7F65" label="Recurring service lines" value={c.recurring} sub={`${c.recurringClients} clients · ${money(mrr)}/mo`} />
-            <MixRow color="#c99a4b" label="Project service lines" value={c.project} sub={`${c.projectClients} clients`} />
-            <MixRow color="#4d6b7a" label="Open leads" value={c.leads} sub="in pipeline" />
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <div className="card-head" style={{ marginBottom: 12 }}>
-          <div className="card-title">This week</div>
-          <button className="btn btn-ghost btn-sm" onClick={() => go('schedule')}>Open schedule</button>
-        </div>
+      <div className="board-week">
         <MonthCalendar jobs={jobs} byId={byId} timeOff={timeOff} initialMode="week" lockMode compact
-          onDayClick={() => go('schedule')} onJobClick={() => go('schedule')} onTimeOffClick={() => go('schedule')} />
+          onDayClick={setDayPanel} onJobClick={(j) => setDetailId(j.id)} onTimeOffClick={() => go('schedule')} />
       </div>
-    </div>
-  )
-}
+      <Todos clients={clients} onOpenClient={onOpenClient} toggleTask={store.toggleTask} updateTask={store.updateTask} />
 
-function ReminderWidget({ clients, onOpenClient, toggleTask }) {
-  const open = openTasks(clients)
-  return (
-    <div className="card card-pad">
-      <div className="card-head" style={{ marginBottom: open.length ? 14 : 0 }}>
-        <div className="card-title"><Icon.bell style={{ width: 16, height: 16, verticalAlign: '-3px', marginRight: 8, color: 'var(--green)' }} />Follow-ups &amp; reminders</div>
-        {open.length > 0 && <span className="page-sub" style={{ fontSize: 12.5 }}>{open.length} open</span>}
-      </div>
-      {open.length === 0 ? (
-        <div className="page-sub" style={{ fontSize: 13 }}>You're all caught up — no open reminders. Add one from any client's page.</div>
-      ) : (
-        <div className="task-list" style={{ maxHeight: 300, overflowY: 'auto' }}>
-          {open.map((t) => {
-            const st = dueStatus(t.due)
-            return (
-              <div className="task" key={t.id}>
-                <button className="task-check" onClick={() => toggleTask(t.clientId, t.id)} title="Mark done"><span className="task-box" /></button>
-                <button className="task-body task-open" onClick={() => onOpenClient(t.clientId)} title="Open client">
-                  <span className="task-text">{t.text}</span>
-                  <span className="task-client">{t.clientName}</span>
-                  {t.due && <span className={`task-due ${st}`}>{dueLabel(t.due)}</span>}
-                </button>
-              </div>
-            )
-          })}
-        </div>
+      <PrepPanel clients={clients} jobs={jobs} byId={byId} updateJob={updateJob} upsertService={upsertService}
+        onOpenJob={setDetailId} onSchedule={(clientId, line) => setAdding({ clientId, line })} />
+      <ReadyPanel jobs={jobs} invoices={invoices} byId={byId} onOpenJob={setDetailId} go={go} />
+      <OpenInvoicesPanel jobs={jobs} invoices={invoices} byId={byId} onOpenJob={setDetailId} go={go} />
+
+      {dayPanel && (
+        <DayPanel date={dayPanel} jobs={jobs} byId={byId} timeOff={timeOff} deleteJob={deleteJob} updateJob={updateJob}
+          onClose={() => setDayPanel(null)} onJobClick={(j) => setDetailId(j.id)}
+          onNewJob={(date) => { setDayPanel(null); setAdding({ date }) }} />
+      )}
+      {detail && (
+        <JobDetail key={detail.id} job={detail} client={byId[detail.clientId]} updateJob={updateJob} onOpenClient={onOpenClient}
+          onClose={() => setDetailId(null)} onDelete={(id) => { deleteJob(id); setDetailId(null) }} />
+      )}
+      {adding && (
+        <JobModal clients={clients} timeOff={timeOff}
+          lockClientId={adding.clientId} initialServiceId={adding.line?.id} initialJobType={adding.line ? 'oneoff' : undefined}
+          initialDate={adding.date || adding.line?.startDate || undefined}
+          onClose={() => setAdding(null)} addJob={addJob} upsertService={upsertService} generateSeries={generateSeries} />
       )}
     </div>
   )
 }
 
-function MixBar({ recurring, project }) {
-  const total = recurring + project || 1
+function RevenueStrip({ clients, jobs, go }) {
+  const now = new Date()
+  const today = isoLocal(now)
+  const booked = bookedThisMonth(jobs)
+  const ahead = jobs.filter((j) => j.date > today && j.date.slice(0, 7) === today.slice(0, 7)).reduce((s, j) => s + (j.amount || 0), 0)
+  const { ytd } = revenueTimeline(jobs, clients)
+  const q = quoteStats(clients, now)
+  const open = quoteRows(clients, 'quoted')
+
   return (
-    <div style={{ display: 'flex', height: 44, borderRadius: 10, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px #e4e0d3' }}>
-      <div style={{ width: `${(recurring / total) * 100}%`, background: '#6B7F65', display: 'grid', placeItems: 'center', color: '#fff', fontWeight: 700, fontSize: 13 }}>
-        {Math.round((recurring / total) * 100)}%
-      </div>
-      <div style={{ width: `${(project / total) * 100}%`, background: '#c99a4b', display: 'grid', placeItems: 'center', color: '#fff', fontWeight: 700, fontSize: 13 }}>
-        {Math.round((project / total) * 100)}%
-      </div>
+    <div className="rev-strip">
+      <Stat label="Booked this month" value={money(booked)} onClick={() => go('metrics')}
+        note={ahead > 0 ? `${money(ahead)} still ahead on the calendar` : 'Nothing more booked this month'} />
+      <Stat label={`Booked in ${now.getFullYear()}`} value={money(ytd)} onClick={() => go('metrics')}
+        note={<MonthBars jobs={jobs} now={now} />} />
+      <Stat label="Quotes sent this month" value={q.sentMonth} onClick={() => go('quotes')}
+        note={`${money(q.sentMonthAmount)} quoted, ${q.sentLastMonth} sent last month`} />
+      <Stat label="Conversion rate" value={q.rate == null ? '–' : `${q.rate}%`} onClick={() => go('quotes')}
+        note={q.rate == null ? 'No quotes sent yet this year' : `${q.wonYear} won of ${q.sentYear} sent in ${now.getFullYear()}`} />
+      <Stat label="Open quotes" value={money(open.reduce((s, r) => s + r.amount, 0))} onClick={() => go('quotes')}
+        note={`${plural(open.length, 'quote')}, about ${money(weightedPipeline(clients))} likely`} />
     </div>
   )
 }
 
-function MixRow({ color, label, value, total, sub }) {
+function Stat({ label, value, note, onClick }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-      <i style={{ width: 11, height: 11, borderRadius: 3, background: color }} />
-      <div style={{ flex: 1 }}>
-        <div style={{ fontWeight: 600, fontSize: 13.5 }}>{label}</div>
-        <div style={{ fontSize: 12, color: 'var(--muted)' }}>{sub}</div>
-      </div>
-      <div style={{ fontFamily: 'var(--font-serif)', fontSize: 22, fontWeight: 600, color: 'var(--moss)' }}>{value}</div>
+    <button className="rev-stat" onClick={onClick}>
+      <span className="rev-label">{label}</span>
+      <span className="rev-value">{value}</span>
+      <span className="rev-note">{note}</span>
+    </button>
+  )
+}
+
+// January to December, with months still to come left as empty ticks.
+function MonthBars({ jobs, now }) {
+  const actual = monthlyActual(jobs)
+  const months = Array.from({ length: 12 }, (_, m) => ({
+    name: new Date(now.getFullYear(), m, 1).toLocaleDateString('en-US', { month: 'long' }),
+    value: m <= now.getMonth() ? actual[`${now.getFullYear()}-${String(m + 1).padStart(2, '0')}`] || 0 : 0,
+  }))
+  const max = Math.max(...months.map((m) => m.value), 1)
+  return (
+    <span className="month-bars">
+      {months.map((m, i) => (
+        <i key={m.name} className={i === now.getMonth() ? 'now' : ''} style={{ height: `${Math.max(8, (m.value / max) * 100)}%` }} title={`${m.name}: ${money(m.value)}`} />
+      ))}
+    </span>
+  )
+}
+
+function Panel({ title, summary, onAll, allLabel, children, empty, className = '' }) {
+  return (
+    <section className={`card panel ${className}`}>
+      <header className="panel-head">
+        <h2 className="card-title">{title}</h2>
+        {summary && <span className="panel-sum">{summary}</span>}
+        {onAll && <button className="linklike" onClick={onAll}>{allLabel}</button>}
+      </header>
+      <div className="panel-body">{empty ? <p className="panel-empty">{empty}</p> : children}</div>
+    </section>
+  )
+}
+
+function Todos({ clients, onOpenClient, toggleTask, updateTask }) {
+  const [editing, setEditing] = useState(null) // task id whose due date is being changed
+  const open = openTasks(clients)
+  const setDue = (t, due) => { updateTask(t.clientId, t.id, { due }); setEditing(null) }
+  return (
+    <Panel title="To do" summary={open.length ? `${open.length} open` : ''}
+      empty={open.length ? null : "You're all caught up. Add a reminder from any client's page."}>
+      {open.map((t) => (
+        <div className="todo" key={t.id}>
+          <div className="todo-row">
+            <button className="task-check" onClick={() => toggleTask(t.clientId, t.id)} title="Mark done" aria-label={`Mark done: ${t.text}`}><span className="task-box" /></button>
+            <button className="row-main" onClick={() => onOpenClient(t.clientId)} title="Open client">
+              <b>{t.text}</b>
+              <span>{t.clientName}</span>
+            </button>
+            <button className={`task-due due-btn ${dueStatus(t.due)}`} aria-expanded={editing === t.id} title="Change due date"
+              onClick={() => setEditing(editing === t.id ? null : t.id)}>{t.due ? dueLabel(t.due) : 'Set date'}</button>
+          </div>
+          {editing === t.id && <DuePicker due={t.due} onPick={(due) => setDue(t, due)} />}
+        </div>
+      ))}
+    </Panel>
+  )
+}
+
+function DuePicker({ due, onPick }) {
+  const plus = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoLocal(d) }
+  // picking from the calendar saves right away; a typed date saves on Enter or on leaving the field
+  const typing = useRef(false)
+  const save = (e) => { if (/^20\d\d-/.test(e.target.value)) onPick(e.target.value) }
+  const toMonday = ((8 - new Date().getDay()) % 7) || 7
+  return (
+    <div className="due-picker">
+      <button className="chip" onClick={() => onPick(plus(0))}>Today</button>
+      <button className="chip" onClick={() => onPick(plus(1))}>Tomorrow</button>
+      {toMonday > 1 && <button className="chip" onClick={() => onPick(plus(toMonday))}>Monday</button>}
+      <button className="chip" onClick={() => onPick(plus(7))}>In a week</button>
+      <input type="date" defaultValue={due || ''} aria-label="Pick a date"
+        onChange={(e) => { if (!typing.current) save(e) }}
+        onKeyDown={(e) => { if (e.key === 'Enter') save(e); else if (e.key !== 'Tab') typing.current = true }}
+        onBlur={(e) => { if (typing.current && e.target.value !== due) save(e) }} />
+      {due && <button className="linklike" onClick={() => onPick('')}>No date</button>}
     </div>
+  )
+}
+
+// Jobs on the calendar waiting on materials, then won work with no date yet.
+function PrepPanel({ clients, jobs, byId, updateJob, upsertService, onOpenJob, onSchedule }) {
+  const order = needsMaterials(jobs)
+  const unscheduled = needsScheduling(clients, jobs)
+  const count = order.length + unscheduled.length
+  return (
+    <Panel title="Needs scheduling or materials" summary={count ? plural(count, 'job') : ''}
+      empty={count ? null : 'Nothing waiting. Won quotes without a date, and jobs set to “Need to order”, show up here.'}>
+      {order.map((j) => (
+        <div className="prow" key={j.id}>
+          <button className="row-main" onClick={() => onOpenJob(j.id)} title="Open job">
+            <b>{byId[j.clientId]?.name || j.title}</b>
+            <span>{fmtDate(j.date, { weekday: 'short', month: 'short', day: 'numeric' })}: {j.materialsNote || j.title}</span>
+          </button>
+          <button className="btn btn-sm btn-order" onClick={() => updateJob(j.id, { materials: 'ordered' })}>Mark ordered</button>
+        </div>
+      ))}
+      {unscheduled.map(({ client, line }) => (
+        <div className="prow" key={line.id}>
+          <button className="row-main" onClick={() => onSchedule(client.id, line)} title="Pick a date">
+            <b>{client.name}</b>
+            <span>{line.desc || line.service}, {money(line.amount)}</span>
+          </button>
+          <button className="btn btn-sm btn-ghost" onClick={() => onSchedule(client.id, line)}>Schedule</button>
+          <button className="icon-btn row-x" title="Doesn't need scheduling" aria-label={`Take ${client.name} off this list`}
+            onClick={() => upsertService(client.id, { ...line, skipScheduling: true })}><Icon.x /></button>
+        </div>
+      ))}
+    </Panel>
+  )
+}
+
+function ReadyPanel({ jobs, invoices, byId, onOpenJob, go }) {
+  const ready = readyToInvoice(jobs, invoices)
+  const total = ready.reduce((s, j) => s + (Number(j.amount) || 0), 0)
+  return (
+    <Panel title="Ready to invoice" summary={ready.length ? `${plural(ready.length, 'job')}, ${money(total)}` : ''}
+      onAll={() => go('invoices')} allLabel="See all"
+      empty={ready.length ? null : 'Nothing waiting. Jobs you mark complete show up here until they’re billed.'}>
+      {ready.map((j) => {
+        const blocker = billingBlocker(j, byId[j.clientId])
+        return (
+          <button className="prow prow-btn" key={j.id} onClick={() => onOpenJob(j.id)} title="Open job to invoice or record payment">
+            <span className="row-main">
+              <b>{byId[j.clientId]?.name || 'Deleted client'}</b>
+              <span className={blocker ? 'wrap' : ''}>{blocker || `${fmtDate(j.date)}: ${j.title}`}</span>
+            </span>
+            <span className="money">{money(j.amount)}</span>
+          </button>
+        )
+      })}
+    </Panel>
+  )
+}
+
+function OpenInvoicesPanel({ jobs, invoices, byId, onOpenJob, go }) {
+  const open = invoices.filter((i) => i.status === 'open').sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+  const total = open.reduce((s, i) => s + i.amount, 0)
+  return (
+    <Panel title="Open invoices" summary={open.length ? `${plural(open.length, 'invoice')}, ${money(total)}` : ''}
+      onAll={() => go('invoices')} allLabel="See all"
+      empty={open.length ? null : 'No unpaid invoices.'}>
+      {open.map((i) => {
+        const job = jobs.find((j) => j.id === i.jobId)
+        const days = daysSince(i.createdAt)
+        return (
+          <button className="prow prow-btn" key={i.id} onClick={() => (job ? onOpenJob(job.id) : go('invoices'))} title={job ? 'Open job' : 'Open invoices'}>
+            <span className="row-main">
+              <b>{byId[i.clientId]?.name || 'Deleted client'}</b>
+              <span className={days >= 14 ? 'late' : ''}>{i.number}{i.livemode === false ? ' (test)' : ''}, {days === 0 ? 'sent today' : `sent ${plural(days, 'day')} ago`}</span>
+            </span>
+            <span className="money">{money(i.amount)}</span>
+          </button>
+        )
+      })}
+    </Panel>
   )
 }

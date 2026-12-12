@@ -31,6 +31,14 @@ export function billingBlocker(job, client) {
   return null
 }
 
+// Completed, billable jobs with no invoice or payment yet, newest first.
+export function readyToInvoice(jobs, invoices) {
+  const invByJob = activeInvoiceMap(invoices)
+  return jobs
+    .filter((j) => j.completedAt && j.type !== 'estimate' && !invByJob[j.id])
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+}
+
 // jobId → its current invoice (latest that isn't void).
 export function activeInvoiceMap(invoices = []) {
   const map = {}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 import { isoLocal, jobColor } from '../lib/store'
 import { money, fmtTime } from '../lib/format'
@@ -12,6 +12,13 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
   const [mode, setMode] = useState(initialMode) // month | week
   const [cursor, setCursor] = useState(() => new Date())
   const todayIso = isoLocal(new Date())
+  // On phones the week scrolls sideways, so start (and "Today" lands) on today's column
+  const weekRef = useRef(null)
+  useEffect(() => {
+    const box = weekRef.current
+    const col = box?.querySelector('.week-col.today')
+    if (box) box.scrollLeft = col ? col.offsetLeft - box.firstChild.offsetLeft : 0
+  }, [mode, cursor])
 
   // jobs grouped by date
   const byDate = {}
@@ -34,7 +41,7 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
     rangeDays = 7
     const end = addDays(rangeStart, 6)
     const sameMonth = rangeStart.getMonth() === end.getMonth()
-    label = `${rangeStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString('en-US', sameMonth ? { day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' })}`
+    label = `${rangeStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${sameMonth ? `${end.getDate()}, ${end.getFullYear()}` : end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
   }
 
   const cells = Array.from({ length: rangeDays }, (_, i) => addDays(rangeStart, i))
@@ -43,7 +50,7 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
   const curMonth = cursor.getMonth()
 
   return (
-    <div className="card card-pad">
+    <div className={`card card-pad${compact ? ' cal-compact' : ''}`}>
       <div className="cal-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <button className="icon-btn" onClick={prev} aria-label="Previous">
@@ -102,7 +109,7 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
           </div>
         </>
       ) : (
-        <div className="cal-scroll"><div className="week-grid">
+        <div className="cal-scroll" ref={weekRef}><div className="week-grid">
           {cells.map((d, i) => {
             const iso = isoLocal(d)
             const list = byDate[iso] || []
@@ -124,11 +131,12 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
                     )
                   })}
                   {list.map((j) => (
-                    <button key={j.id} className="week-job" style={{ ['--pc']: pillColor(j) }}
+                    <button key={j.id} className={`week-job${j.completedAt ? ' done' : ''}`} style={{ ['--pc']: pillColor(j) }}
                       onClick={(e) => { e.stopPropagation(); onJobClick(j) }}>
-                      <span className="week-job-time">{fmtTime(j.time)}</span>
+                      <span className="week-job-time">{fmtTime(j.time)}{j.completedAt && <Icon.check aria-label="Completed" />}</span>
                       <span className="week-job-name">{byId[j.clientId]?.name}</span>
                       <span className="week-job-svc">{j.title}</span>
+                      {j.materials === 'order' && !j.completedAt && <span className="order-tag">Order materials</span>}
                     </button>
                   ))}
                   {list.length === 0 && <div className="week-empty">+ add</div>}
@@ -139,12 +147,12 @@ export default function MonthCalendar({ jobs, byId, timeOff = [], onDayClick, on
         </div></div>
       )}
 
-      <div className="legend" style={{ marginTop: 16 }}>
+      {!compact && <div className="legend" style={{ marginTop: 16 }}>
         <span><i style={{ background: '#6B7F65' }} />Recurring visit</span>
         <span><i style={{ background: '#c99a4b' }} />One-off / project</span>
         <span><i style={{ background: '#7a6b8a' }} />Estimate</span>
         <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>Click a day to see its jobs · click a job to view</span>
-      </div>
+      </div>}
     </div>
   )
 }

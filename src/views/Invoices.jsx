@@ -3,7 +3,7 @@ import { Icon } from '../components/icons'
 import { Kpi } from '../components/ui'
 import { PayMethodPicker } from '../components/JobBilling'
 import { money, money2, fmtDate } from '../lib/format'
-import { activeInvoiceMap, billingBlocker, daysSince, INVOICE_STATUS, methodLabel } from '../lib/billing'
+import { billingBlocker, daysSince, INVOICE_STATUS, methodLabel, readyToInvoice } from '../lib/billing'
 
 const FILTERS = [
   { id: 'open', label: 'Unpaid' },
@@ -19,12 +19,7 @@ export default function Invoices({ clients, jobs, invoices = [], cloud, createIn
 
   const byClient = Object.fromEntries(clients.map((c) => [c.id, c]))
   const byJob = Object.fromEntries(jobs.map((j) => [j.id, j]))
-  const invByJob = activeInvoiceMap(invoices)
-
-  // completed, billable jobs that don't have an invoice/payment yet
-  const ready = jobs
-    .filter((j) => j.completedAt && j.type !== 'estimate' && !invByJob[j.id])
-    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+  const ready = readyToInvoice(jobs, invoices)
 
   const open = invoices.filter((i) => i.status === 'open')
   const outstanding = open.reduce((s, i) => s + i.amount, 0)

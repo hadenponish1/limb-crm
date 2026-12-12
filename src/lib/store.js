@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase, isCloud } from './supabase'
 import { billingBlocker } from './billing'
+import { stampQuote } from './quotes'
 
 const KEY = 'limb-crm:v3'
 
@@ -140,14 +141,18 @@ function loadLocal() {
 }
 
 // ---- Row <-> app mapping (cloud mode) ----
-const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: r.services || [], notes: r.notes || [], tasks: r.tasks || [], createdAt: (r.created_at || '').slice(0, 10) })
-const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null, poNumber: r.po_number ?? null, poGroup: r.po_group ?? null })
+// Quotes for brand-new prospects used to be saved without a service id, so marking one won
+// added a second line instead of updating it. Give those lines a stable id on load.
+const withLineIds = (services, clientId) => (services || []).map((s, i) => (s.id ? s : { ...s, id: `s-${clientId}-${i}` }))
+const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: withLineIds(r.services, r.id), notes: r.notes || [], tasks: r.tasks || [], createdAt: (r.created_at || '').slice(0, 10) })
+const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null, poNumber: r.po_number ?? null, poGroup: r.po_group ?? null, materials: r.materials || null, materialsNote: r.materials_note || '' })
 const clientToRow = (c) => ({ id: c.id, name: c.name, contact: c.contact, email: c.email, phone: c.phone, address: c.address, lat: c.lat, lng: c.lng, status: c.status, source: c.source || null, services: c.services || [], notes: c.notes || [] })
 // notes is added only when present so job inserts still work if the notes column
 // hasn't been migrated yet (supabase/add-job-notes.sql) — only using notes needs it.
-// completed_at / po_group likewise only when set (add-invoicing.sql / add-job-groups.sql add them).
-const jobToRow = (j) => { const r = { id: j.id, client_id: j.clientId, service_id: j.serviceId, title: j.title, date: j.date, time: j.time, duration: j.duration, amount: j.amount, type: j.type, recurring: !!j.recurring }; if (j.notes) r.notes = j.notes; if (j.completedAt) r.completed_at = j.completedAt; if (j.poGroup != null) r.po_group = j.poGroup; return r }
-const JOB_COLS = { clientId: 'client_id', serviceId: 'service_id', title: 'title', date: 'date', time: 'time', duration: 'duration', amount: 'amount', type: 'type', recurring: 'recurring', notes: 'notes', completedAt: 'completed_at', poGroup: 'po_group' }
+// completed_at / po_group / materials likewise only when set (add-invoicing.sql,
+// add-job-groups.sql and add-job-materials.sql add them).
+const jobToRow = (j) => { const r = { id: j.id, client_id: j.clientId, service_id: j.serviceId, title: j.title, date: j.date, time: j.time, duration: j.duration, amount: j.amount, type: j.type, recurring: !!j.recurring }; if (j.notes) r.notes = j.notes; if (j.completedAt) r.completed_at = j.completedAt; if (j.poGroup != null) r.po_group = j.poGroup; if (j.materials) { r.materials = j.materials; r.materials_note = j.materialsNote || null } return r }
+const JOB_COLS = { clientId: 'client_id', serviceId: 'service_id', title: 'title', date: 'date', time: 'time', duration: 'duration', amount: 'amount', type: 'type', recurring: 'recurring', notes: 'notes', completedAt: 'completed_at', poGroup: 'po_group', materials: 'materials', materialsNote: 'materials_note' }
 const jobPatchToRow = (patch) => { const r = {}; for (const k in patch) if (JOB_COLS[k]) r[JOB_COLS[k]] = patch[k]; return r }
 
 // Invoices: Stripe-backed (stripeInvoiceId set) or a manual payment record (cash/check/…).
@@ -322,7 +327,7 @@ export function useStore() {
   }, [])
 
   const addClient = useCallback((client) => {
-    const c = { ...client, id: uid(), notes: client.notes || [], services: client.services || [], tasks: client.tasks || [] }
+    const c = { ...client, id: uid(), notes: client.notes || [], services: (client.services || []).map((s) => stampQuote(s.id ? s : { ...s, id: newId('s') })), tasks: client.tasks || [] }
     state = { ...state, clients: [c, ...state.clients] }
     commit()
     if (isCloud) cloud.insertClient(c)
@@ -331,6 +336,10 @@ export function useStore() {
   const persistClient = (id) => { if (isCloud) { const c = findClient(id); if (c) cloud.updateClient(c) } }
 
   const updateClient = useCallback((id, patch) => {
+    if (patch.services) {
+      const prev = findClient(id)
+      patch = { ...patch, services: patch.services.map((s) => stampQuote(s, prev?.services?.find((p) => p.id === s.id), prev)) }
+    }
     state = { ...state, clients: state.clients.map((c) => (c.id === id ? { ...c, ...patch } : c)) }
     commit(); persistClient(id)
   }, [])
@@ -402,6 +411,9 @@ export function useStore() {
   const toggleTask = useCallback((clientId, taskId) => {
     mapTasks(clientId, (ts) => ts.map((t) => (t.id === taskId ? { ...t, done: !t.done, doneAt: !t.done ? new Date().toISOString() : null } : t)))
   }, [])
+  const updateTask = useCallback((clientId, taskId, patch) => {
+    mapTasks(clientId, (ts) => ts.map((t) => (t.id === taskId ? { ...t, ...patch } : t)))
+  }, [])
   const deleteTask = useCallback((clientId, taskId) => {
     mapTasks(clientId, (ts) => ts.filter((t) => t.id !== taskId))
   }, [])
@@ -412,8 +424,9 @@ export function useStore() {
       ...state,
       clients: state.clients.map((c) => {
         if (c.id !== clientId) return c
-        const has = (c.services || []).some((s) => s.id === withId.id)
-        const services = has ? c.services.map((s) => (s.id === withId.id ? { ...s, ...withId } : s)) : [...(c.services || []), withId]
+        const prev = (c.services || []).find((s) => s.id === withId.id)
+        const next = stampQuote({ ...prev, ...withId }, prev, c)
+        const services = prev ? c.services.map((s) => (s === prev ? next : s)) : [...(c.services || []), next]
         return { ...c, services }
       }),
     }
@@ -701,7 +714,7 @@ export function useStore() {
   return {
     ...state, loading, cloud: isCloud,
     addClient, updateClient, deleteClient, deleteClients, mergeClients, addNote, deleteNote, upsertService, removeService,
-    addTask, toggleTask, deleteTask,
+    addTask, toggleTask, updateTask, deleteTask,
     addJob, deleteJob, updateJob, generateSeries, previewRecurring, generateRecurring, previewExtendThrough, extendRecurringThrough, rescheduleSeries, bulkImport, reset,
     addExpense, updateExpense, deleteExpense,
     addTimeOff, updateTimeOff, deleteTimeOff,
