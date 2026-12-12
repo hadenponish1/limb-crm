@@ -115,7 +115,7 @@ export default function App() {
             <div className="empty" style={{ padding: 80 }}>Loading your data…</div>
           ) : (
             <>
-              {tab === 'dashboard' && <Dashboard {...store} go={go} onOpenClient={openClient} />}
+              {tab === 'dashboard' && <Dashboard {...store} go={go} />}
               {tab === 'schedule' && <Schedule {...store} onOpenClient={openClient} />}
               {tab === 'clients' && <Clients {...store} onNew={() => setShowLead(true)} focusClientId={focusClient} onFocusHandled={() => setFocusClient(null)} />}
               {tab === 'quotes' && <Quotes {...store} onOpenClient={openClient} />}

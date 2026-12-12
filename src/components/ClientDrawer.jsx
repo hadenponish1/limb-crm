@@ -11,7 +11,7 @@ import { money, dayParts, fmtTime } from '../lib/format'
 import { clientMRR, clientLTV } from '../lib/metrics'
 import { googleCalendarUrl } from '../lib/calendar'
 
-export default function ClientDrawer({ client, onClose, updateClient, deleteClient, addNote, deleteNote, addTask, toggleTask, deleteTask, jobs, timeOff = [], addJob, deleteJob, generateSeries, upsertService, rescheduleSeries }) {
+export default function ClientDrawer({ client, onClose, updateClient, deleteClient, addNote, deleteNote, addTask, updateTask, toggleTask, deleteTask, focusTaskId, jobs, timeOff = [], addJob, deleteJob, generateSeries, upsertService, rescheduleSeries }) {
   const [f, setF] = useState(client)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
@@ -32,20 +32,20 @@ export default function ClientDrawer({ client, onClose, updateClient, deleteClie
   function addLine() { const line = blankService(); touch({ ...f, services: [...(f.services || []), line] }); setOpenLine(line.id) }
   function removeLine(id) { touch({ ...f, services: f.services.filter((s) => s.id !== id) }) }
 
-  // Persist the form (minus notes) synchronously so JobModal/generateSeries see the latest services.
+  // Persist the form (minus notes and reminders, which save on their own) synchronously so JobModal/generateSeries see the latest services.
   // service line amounts are edited as raw strings (to allow typing decimals) —
   // coerce them back to numbers before persisting.
   const cleanServices = (svcs) => (svcs || []).map((s) => ({ ...s, amount: Number(s.amount) || 0 }))
 
   function commit() {
-    const { notes, ...rest } = f
+    const { notes, tasks, ...rest } = f
     updateClient(client.id, { ...rest, services: cleanServices(rest.services) })
     setDirty(false)
   }
 
   async function save() {
     setSaving(true)
-    const { notes, ...rest } = f
+    const { notes, tasks, ...rest } = f
     let patch = { ...rest, services: cleanServices(rest.services) }
     if (f.address && f.address !== client.address) {
       const coords = await geocode(f.address)
@@ -182,7 +182,7 @@ export default function ClientDrawer({ client, onClose, updateClient, deleteClie
             })}
           </div>
 
-          <TasksSection client={client} addTask={addTask} toggleTask={toggleTask} deleteTask={deleteTask} />
+          <TasksSection key={client.id} client={client} addTask={addTask} updateTask={updateTask} toggleTask={toggleTask} deleteTask={deleteTask} focusTaskId={focusTaskId} />
 
           <div className="section-label" style={{ marginTop: 20 }}>Notes & activity</div>
           <form onSubmit={submitNote} style={{ marginBottom: 14 }}>
@@ -208,7 +208,7 @@ export default function ClientDrawer({ client, onClose, updateClient, deleteClie
 
         <div className="drawer-foot">
           <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={() => { if (confirm('Delete this client and their jobs?')) { deleteClient(client.id); onClose() } }}>
-            <Icon.trash /> Delete
+            <Icon.trash /> Delete client
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-ghost" onClick={onClose}>Close</button>

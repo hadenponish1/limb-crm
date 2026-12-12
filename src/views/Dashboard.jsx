@@ -4,6 +4,7 @@ import MonthCalendar from '../components/MonthCalendar'
 import JobDetail from '../components/JobDetail'
 import JobModal from '../components/JobModal'
 import DayPanel from '../components/DayPanel'
+import ClientDrawer from '../components/ClientDrawer'
 import { money, fmtDate } from '../lib/format'
 import { isoLocal } from '../lib/store'
 import { bookedThisMonth, monthlyActual, quoteRows, revenueTimeline, weightedPipeline } from '../lib/metrics'
@@ -16,10 +17,11 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 // One-screen overview: money on top, then this week, to-dos, and what needs action.
 // On a desktop-sized window it fills the screen and each panel scrolls on its own.
 export default function Dashboard(store) {
-  const { clients, jobs, timeOff, invoices = [], go, onOpenClient, addJob, updateJob, deleteJob, upsertService, generateSeries } = store
+  const { clients, jobs, timeOff, invoices = [], go, addJob, updateJob, deleteJob, upsertService, generateSeries } = store
   const [detailId, setDetailId] = useState(null)
   const [dayPanel, setDayPanel] = useState(null)
   const [adding, setAdding] = useState(null) // { date } | { clientId, line }
+  const [sidebar, setSidebar] = useState(null) // { clientId, taskId? } – client details, opened over the board
   const byId = Object.fromEntries(clients.map((c) => [c.id, c]))
   const detail = jobs.find((j) => j.id === detailId)
 
@@ -31,7 +33,7 @@ export default function Dashboard(store) {
         <MonthCalendar jobs={jobs} byId={byId} timeOff={timeOff} initialMode="week" lockMode compact
           onDayClick={setDayPanel} onJobClick={(j) => setDetailId(j.id)} onTimeOffClick={() => go('schedule')} />
       </div>
-      <Todos clients={clients} onOpenClient={onOpenClient} toggleTask={store.toggleTask} updateTask={store.updateTask} />
+      <Todos clients={clients} onOpenTask={(t) => setSidebar({ clientId: t.clientId, taskId: t.id })} toggleTask={store.toggleTask} updateTask={store.updateTask} />
 
       <PrepPanel clients={clients} jobs={jobs} byId={byId} updateJob={updateJob} upsertService={upsertService}
         onOpenJob={setDetailId} onSchedule={(clientId, line) => setAdding({ clientId, line })} />
@@ -44,8 +46,11 @@ export default function Dashboard(store) {
           onNewJob={(date) => { setDayPanel(null); setAdding({ date }) }} />
       )}
       {detail && (
-        <JobDetail key={detail.id} job={detail} client={byId[detail.clientId]} updateJob={updateJob} onOpenClient={onOpenClient}
+        <JobDetail key={detail.id} job={detail} client={byId[detail.clientId]} updateJob={updateJob} onOpenClient={(clientId) => setSidebar({ clientId })}
           onClose={() => setDetailId(null)} onDelete={(id) => { deleteJob(id); setDetailId(null) }} />
+      )}
+      {sidebar && byId[sidebar.clientId] && (
+        <ClientDrawer {...store} client={byId[sidebar.clientId]} focusTaskId={sidebar.taskId} onClose={() => setSidebar(null)} />
       )}
       {adding && (
         <JobModal clients={clients} timeOff={timeOff}
@@ -122,7 +127,7 @@ function Panel({ title, summary, onAll, allLabel, children, empty, className = '
   )
 }
 
-function Todos({ clients, onOpenClient, toggleTask, updateTask }) {
+function Todos({ clients, onOpenTask, toggleTask, updateTask }) {
   const [editing, setEditing] = useState(null) // task id whose due date is being changed
   const open = openTasks(clients)
   const setDue = (t, due) => { updateTask(t.clientId, t.id, { due }); setEditing(null) }
@@ -133,7 +138,7 @@ function Todos({ clients, onOpenClient, toggleTask, updateTask }) {
         <div className="todo" key={t.id}>
           <div className="todo-row">
             <button className="task-check" onClick={() => toggleTask(t.clientId, t.id)} title="Mark done" aria-label={`Mark done: ${t.text}`}><span className="task-box" /></button>
-            <button className="row-main" onClick={() => onOpenClient(t.clientId)} title="Open client">
+            <button className="row-main" onClick={() => onOpenTask(t)} title="Edit reminder">
               <b>{t.text}</b>
               <span>{t.clientName}</span>
             </button>
