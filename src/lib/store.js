@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase, isCloud } from './supabase'
 import { billingBlocker } from './billing'
 import { stampQuote } from './quotes'
+import { prepareUpload, putBlob, removeBlobs, SETUP_HINT } from './files'
 
 const KEY = 'limb-crm:v3'
 
@@ -144,7 +145,7 @@ function loadLocal() {
 // Quotes for brand-new prospects used to be saved without a service id, so marking one won
 // added a second line instead of updating it. Give those lines a stable id on load.
 const withLineIds = (services, clientId) => (services || []).map((s, i) => (s.id ? s : { ...s, id: `s-${clientId}-${i}` }))
-const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: withLineIds(r.services, r.id), notes: r.notes || [], tasks: r.tasks || [], createdAt: (r.created_at || '').slice(0, 10) })
+const rowToClient = (r) => ({ id: r.id, name: r.name, contact: r.contact, email: r.email, phone: r.phone, address: r.address, lat: r.lat, lng: r.lng, status: r.status, source: r.source || '', services: withLineIds(r.services, r.id), notes: r.notes || [], tasks: r.tasks || [], hourlyRate: r.hourly_rate == null ? null : Number(r.hourly_rate), createdAt: (r.created_at || '').slice(0, 10) })
 const rowToJob = (r) => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, title: r.title, date: r.date, time: r.time, duration: r.duration, amount: Number(r.amount) || 0, type: r.type, recurring: r.recurring, notes: r.notes || '', completedAt: r.completed_at || null, poNumber: r.po_number ?? null, poGroup: r.po_group ?? null, materials: r.materials || null, materialsNote: r.materials_note || '' })
 const clientToRow = (c) => ({ id: c.id, name: c.name, contact: c.contact, email: c.email, phone: c.phone, address: c.address, lat: c.lat, lng: c.lng, status: c.status, source: c.source || null, services: c.services || [], notes: c.notes || [] })
 // notes is added only when present so job inserts still work if the notes column
@@ -168,6 +169,11 @@ const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 
 const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency', quantity: 'quantity', serviceId: 'service_id' }
 const expensePatchToRow = (patch) => { const r = {}; for (const k in patch) if (EXPENSE_COLS[k]) r[EXPENSE_COLS[k]] = patch[k]; return r }
 
+// Photos, files and links saved on a client (the bytes are in storage, see lib/files.js)
+const rowToFile = (r) => ({ id: r.id, clientId: r.client_id, kind: r.kind, name: r.name || '', caption: r.caption || '', path: r.path || null, thumbPath: r.thumb_path || null, url: r.url || null, mime: r.mime || '', size: r.size || 0, takenAt: r.taken_at || null, createdAt: r.created_at })
+const fileToRow = (f) => ({ id: f.id, client_id: f.clientId, kind: f.kind, name: f.name, caption: f.caption || null, path: f.path, thumb_path: f.thumbPath, url: f.url, mime: f.mime || null, size: f.size || null, taken_at: f.takenAt, created_at: f.createdAt })
+const filePaths = (files) => files.flatMap((f) => [f.path, f.thumbPath]).filter(Boolean)
+
 const rowToTimeOff = (r) => ({ id: r.id, title: r.title || '', type: r.type || 'vacation', start: r.start_date, end: r.end_date })
 const timeOffToRow = (t) => ({ id: t.id, title: t.title || null, type: t.type || 'vacation', start_date: t.start, end_date: t.end })
 const TIMEOFF_COLS = { title: 'title', type: 'type', start: 'start_date', end: 'end_date' }
@@ -175,7 +181,7 @@ const timeOffPatchToRow = (patch) => { const r = {}; for (const k in patch) if (
 
 // ---- Shared in-memory store (source of truth for the UI in both modes) ----
 let listeners = []
-let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [], invoices: [] } : loadLocal()
+let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [], invoices: [], files: [] } : loadLocal()
 let loading = isCloud
 let loadStarted = false
 
@@ -215,7 +221,8 @@ const settleWrites = () => Promise.allSettled([...inflight])
 // Background Supabase writes (optimistic UI already updated). Errors are logged.
 const cloud = {
   async load() {
-    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }] = await Promise.all([
+    const startedAt = new Date(Date.now() - 10000).toISOString()
+    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }, { data: fRows, error: e6 }] = await Promise.all([
       supabase.from('clients').select('*').order('created_at', { ascending: true }),
       supabase.from('jobs').select('*'),
       // expenses / time_off / invoices are optional — if a table hasn't been migrated
@@ -223,12 +230,19 @@ const cloud = {
       supabase.from('expenses').select('*'),
       supabase.from('time_off').select('*'),
       supabase.from('invoices').select('*').order('created_at', { ascending: false }),
+      supabase.from('client_files').select('*').order('created_at', { ascending: false }),
     ])
     if (e1 || e2) console.error('Load failed', e1 || e2)
     if (e3) console.warn('Expenses not loaded (run supabase/add-expenses-table.sql):', e3.message)
     if (e4) console.warn('Time off not loaded (run supabase/add-time-off-table.sql):', e4.message)
     if (e5) console.warn('Invoices not loaded (run supabase/add-invoicing.sql):', e5.message)
-    state = { clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff), invoices: (iRows || []).map(rowToInvoice) }
+    if (e6) console.warn('Client files not loaded (run supabase/add-client-files.sql):', e6.message)
+    // Closing the photo picker refocuses the window and triggers a reload, so keep anything
+    // that finished uploading while this load was on its way.
+    const files = (fRows || []).map(rowToFile)
+    const seen = new Set(files.map((f) => f.id))
+    files.unshift(...(state.files || []).filter((f) => f.createdAt >= startedAt && !seen.has(f.id)))
+    state = { files, clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff), invoices: (iRows || []).map(rowToInvoice) }
     loading = false
     notify()
   },
@@ -238,6 +252,10 @@ const cloud = {
   // targeted tasks update — keeps clientToRow free of tasks so other client writes
   // work even before the tasks column is migrated (supabase/add-client-tasks.sql)
   updateClientTasks: (id, tasks) => supabase.from('clients').update({ tasks }).eq('id', id).then(({ error }) => error && console.error(error)),
+  // targeted for the same reason (supabase/add-client-files.sql adds the column)
+  updateClientRate: (id, rate) => supabase.from('clients').update({ hourly_rate: rate }).eq('id', id).then(({ error }) => error && console.error('Hourly rate not saved (run supabase/add-client-files.sql):', error.message)),
+  updateFile: (id, patch) => supabase.from('client_files').update(patch).eq('id', id).then(({ error }) => error && console.error(error)),
+  deleteFile: (id) => supabase.from('client_files').delete().eq('id', id).then(({ error }) => error && console.error(error)),
   deleteClients: (ids) => supabase.from('clients').delete().in('id', ids).then(({ error }) => error && console.error(error)),
   // The database assigns PO numbers, so read the saved rows back and copy each new
   // job's PO into the app (select('*') still works before the PO column exists).
@@ -315,6 +333,13 @@ function visitsFor(client, line, today, horizon, startISO) {
 }
 
 const jobKey = (j) => `${j.clientId}|${j.serviceId || ''}|${j.date}`
+// Forget matching files and delete their bytes from storage (their rows go with the client).
+const dropFiles = (match) => {
+  const gone = (state.files || []).filter(match)
+  if (!gone.length) return
+  state = { ...state, files: state.files.filter((f) => !match(f)) }
+  removeBlobs(filePaths(gone)).catch(console.error)
+}
 const findClient = (id) => state.clients.find((c) => c.id === id)
 
 export function useStore() {
@@ -345,12 +370,14 @@ export function useStore() {
   }, [])
 
   const deleteClient = useCallback((id) => {
+    dropFiles((f) => f.clientId === id)
     state = { ...state, clients: state.clients.filter((c) => c.id !== id), jobs: state.jobs.filter((j) => j.clientId !== id) }
     commit(); if (isCloud) cloud.deleteClients([id])
   }, [])
 
   const deleteClients = useCallback((ids) => {
     const set = new Set(ids)
+    dropFiles((f) => set.has(f.clientId))
     state = { ...state, clients: state.clients.filter((c) => !set.has(c.id)), jobs: state.jobs.filter((j) => !set.has(j.clientId)) }
     commit(); if (isCloud) cloud.deleteClients(ids)
   }, [])
@@ -369,18 +396,31 @@ export function useStore() {
     if (merged.lat == null) { const s = others.find((o) => o.lat != null); if (s) { merged.lat = s.lat; merged.lng = s.lng } }
     merged.services = [...(primary.services || []), ...others.flatMap((o) => o.services || [])]
     merged.notes = [...(primary.notes || []), ...others.flatMap((o) => o.notes || [])].sort((a, b) => (b.at || '').localeCompare(a.at || ''))
+    merged.tasks = [...(primary.tasks || []), ...others.flatMap((o) => o.tasks || [])]
+    if (merged.hourlyRate == null) merged.hourlyRate = others.find((o) => o.hourlyRate != null)?.hourlyRate ?? null
 
+    const move = (list) => (list || []).map((x) => (otherSet.has(x.clientId) ? { ...x, clientId: primaryId } : x))
     state = {
+      ...state,
       clients: state.clients.filter((c) => c.id === primaryId || !otherSet.has(c.id)).map((c) => (c.id === primaryId ? merged : c)),
-      jobs: state.jobs.map((j) => (otherSet.has(j.clientId) ? { ...j, clientId: primaryId } : j)),
+      jobs: move(state.jobs), expenses: move(state.expenses), invoices: move(state.invoices), files: move(state.files),
     }
     commit()
     if (isCloud) {
       (async () => {
-        // reassign jobs BEFORE deleting the old clients, or the FK cascade would take them
-        for (const id of reassignIds) { const { error } = await supabase.from('jobs').update({ client_id: primaryId }).eq('id', id); if (error) console.error(error) }
-        await supabase.from('clients').update(clientToRow(merged)).eq('id', primaryId)
-        await supabase.from('clients').delete().in('id', otherIds)
+        // Reassign everything BEFORE deleting the old clients, or deleting them would take it
+        // along. If the jobs don't move, stop: duplicates are better than lost work.
+        const reassign = (table) => supabase.from(table).update({ client_id: primaryId }).in('client_id', otherIds).then(({ error }) => error)
+        const jobsErr = await reassign('jobs')
+        const filesErr = await reassign('client_files')
+        const noFilesTable = ['PGRST205', '42P01'].includes(filesErr?.code)
+        if (jobsErr || (filesErr && !noFilesTable)) { console.error('Merge stopped, nothing deleted', jobsErr || filesErr); return }
+        for (const t of ['expenses', 'invoices']) { const e = await reassign(t); if (e) console.warn(t, e.message) }
+        const { error } = await supabase.from('clients').update(clientToRow(merged)).eq('id', primaryId)
+        if (error) { console.error('Merge stopped, nothing deleted', error); return }
+        if (merged.tasks.length) await cloud.updateClientTasks(primaryId, merged.tasks)
+        if (merged.hourlyRate != null) await cloud.updateClientRate(primaryId, merged.hourlyRate)
+        await cloud.deleteClients(otherIds)
       })()
     }
     return { jobs: reassignIds.length, removed: otherIds.length }
@@ -416,6 +456,49 @@ export function useStore() {
   }, [])
   const deleteTask = useCallback((clientId, taskId) => {
     mapTasks(clientId, (ts) => ts.filter((t) => t.id !== taskId))
+  }, [])
+
+  // --- Hourly rate + photos, files and links ---
+  const setHourlyRate = useCallback((clientId, rate) => {
+    const hourlyRate = Number(rate) > 0 ? Number(rate) : null
+    state = { ...state, clients: state.clients.map((c) => (c.id === clientId ? { ...c, hourlyRate } : c)) }
+    commit(); if (isCloud) cloud.updateClientRate(clientId, hourlyRate)
+  }, [])
+
+  // Saved to the database before it shows up, so a photo on the card is a photo that's safe.
+  const saveFile = async (f) => {
+    if (isCloud) {
+      const { error } = await supabase.from('client_files').insert(fileToRow(f))
+      if (error) { removeBlobs(filePaths([f])).catch(console.error); throw new Error(/client_files/.test(error.message) && /find|exist/.test(error.message) ? SETUP_HINT : error.message) }
+    }
+    state = { ...state, files: [f, ...(state.files || [])] }
+    commit()
+  }
+  const uploadFile = useCallback(async (clientId, file, opts) => {
+    const { kind, blob, thumb, ext } = await prepareUpload(file, opts)
+    let owner = 'demo'
+    if (isCloud) {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) throw new Error('You’re signed out. Sign in again to add files.')
+      owner = session.user.id
+    }
+    const id = uid()
+    const path = `${owner}/${clientId}/${id}.${ext}`
+    const thumbPath = thumb ? `${owner}/${clientId}/${id}-sm.jpg` : null
+    try {
+      await putBlob(path, blob)
+      if (thumb) await putBlob(thumbPath, thumb)
+    } catch (e) { removeBlobs([path, thumbPath]).catch(() => {}); throw e }
+    await saveFile({ id, clientId, kind, name: file.name, caption: '', path, thumbPath, url: null, mime: blob.type, size: blob.size, takenAt: file.lastModified ? new Date(file.lastModified).toISOString() : null, createdAt: new Date().toISOString() })
+  }, [])
+  const addLink = useCallback((clientId, { name, url }) => saveFile({ id: uid(), clientId, kind: 'link', name, caption: '', path: null, thumbPath: null, url, mime: '', size: 0, takenAt: null, createdAt: new Date().toISOString() }), [])
+  const captionFile = useCallback((id, caption) => {
+    state = { ...state, files: state.files.map((f) => (f.id === id ? { ...f, caption } : f)) }
+    commit(); if (isCloud) cloud.updateFile(id, { caption: caption || null })
+  }, [])
+  const deleteFile = useCallback((id) => {
+    dropFiles((f) => f.id === id)
+    commit(); if (isCloud) cloud.deleteFile(id)
   }, [])
 
   const upsertService = useCallback((clientId, service) => {
@@ -715,6 +798,7 @@ export function useStore() {
     ...state, loading, cloud: isCloud,
     addClient, updateClient, deleteClient, deleteClients, mergeClients, addNote, deleteNote, upsertService, removeService,
     addTask, toggleTask, updateTask, deleteTask,
+    setHourlyRate, uploadFile, addLink, captionFile, deleteFile,
     addJob, deleteJob, updateJob, generateSeries, previewRecurring, generateRecurring, previewExtendThrough, extendRecurringThrough, rescheduleSeries, bulkImport, reset,
     addExpense, updateExpense, deleteExpense,
     addTimeOff, updateTimeOff, deleteTimeOff,

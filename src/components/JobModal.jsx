@@ -6,6 +6,7 @@ import FrequencyPicker from './FrequencyPicker'
 import ClientSearchSelect from './ClientSearchSelect'
 import HoursField from './HoursField'
 import MaterialsField from './MaterialsField'
+import RateHint from './RateHint'
 import { googleCalendarUrl } from '../lib/calendar'
 import { timeOffOnDate, timeoffType } from '../lib/timeoff'
 
@@ -176,6 +177,7 @@ export default function JobModal({
                   <FrequencyPicker value={freq} onChange={setFreq} />
                 </div>
               </div>
+              <RateHint client={client} />
               <div className="field-row">
                 <div className="field"><label>First visit</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></div>
                 <div className="field"><label>Start time</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
@@ -210,6 +212,7 @@ export default function JobModal({
                 <div className="field"><label>Duration (hours)</label><HoursField minutes={Number(duration) || 0} onMinutes={setDuration} /></div>
                 <div className="field"><label>Amount</label><input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" required /></div>
               </div>
+              <RateHint client={client} minutes={Number(duration) || 0} onUse={setAmount} />
               <div className="field"><label>Notes</label><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="e.g. mulch the front beds, pull weeds in back, gate code 1234" /></div>
               <MaterialsField status={materials} note={materialsNote} onStatus={setMaterials} onNote={setMaterialsNote} />
               <label style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500, cursor: 'pointer' }}>

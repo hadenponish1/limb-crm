@@ -26,6 +26,12 @@ export const Icon = {
   quote: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6M9.5 13.2c0-.7.7-1.2 1.6-1.2h1.2a1.3 1.3 0 0 1 0 2.6h-1.4a1.3 1.3 0 0 0 0 2.6h1.3c.9 0 1.6-.5 1.6-1.2"/></svg>),
   pencil: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>),
   receipt: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M5 2v20l2.5-1.5L10 22l2-1.5L14 22l2.5-1.5L19 22V2l-2.5 1.5L14 2l-2 1.5L10 2 7.5 3.5z"/><path d="M9 8h6M9 12h6"/></svg>),
+  image: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-9 9"/></svg>),
+  file: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>),
+  link: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>),
+  message: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/></svg>),
+  left: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="m15 18-6-6 6-6"/></svg>),
+  right: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="m9 18 6-6-6-6"/></svg>),
   tag: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><path d="M20.6 13.4 12 22l-9-9V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>),
   sun: (p) => (<svg viewBox="0 0 24 24" {...s} {...p}><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>),
 }

@@ -50,7 +50,7 @@ export default function Dashboard(store) {
           onClose={() => setDetailId(null)} onDelete={(id) => { deleteJob(id); setDetailId(null) }} />
       )}
       {sidebar && byId[sidebar.clientId] && (
-        <ClientDrawer {...store} client={byId[sidebar.clientId]} focusTaskId={sidebar.taskId} onClose={() => setSidebar(null)} />
+        <ClientDrawer client={byId[sidebar.clientId]} focusTaskId={sidebar.taskId} onClose={() => setSidebar(null)} />
       )}
       {adding && (
         <JobModal clients={clients} timeOff={timeOff}

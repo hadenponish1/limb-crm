@@ -1,5 +1,7 @@
 import { freqPerMonth as perMonth } from './store'
 import { expenseForMonthKey } from './expenses'
+import { groupFor } from './costing'
+import { readyToInvoice } from './billing'
 
 // ---- Per-client derivations ----
 export const recurringLines = (c) => (c.services || []).filter((s) => s.type === 'recurring')
@@ -142,6 +144,41 @@ export function ltvByClient(jobs) {
 export function clientLTV(clientId, jobs) {
   const t = todayISO()
   return jobs.filter((j) => j.clientId === clientId && j.date && j.date < t).reduce((s, j) => s + (j.amount || 0), 0)
+}
+
+// The numbers on a client's card. Past jobs use the same rule as lifetime value (date has
+// passed, estimates excluded). The days of a multi-day project count as one job, and jobs with no
+// price are left out of the averages so they don't drag them down.
+export function clientStats(client, { jobs, invoices = [], expenses = [] }) {
+  const t = todayISO()
+  const mine = jobs.filter((j) => j.clientId === client.id)
+  const past = mine.filter((j) => j.type !== 'estimate' && j.date && j.date < t)
+  const work = {}
+  past.forEach((j) => {
+    const g = groupFor(j, [client])
+    const key = g.kind === 'project' ? `project-${g.group ?? g.line?.id}` : j.id
+    const w = (work[key] ||= { total: 0, minutes: 0 })
+    w.total += Number(j.amount) || 0
+    w.minutes += Number(j.duration) || 0
+  })
+  const priced = Object.values(work).filter((w) => w.total > 0)
+  const earned = priced.reduce((s, w) => s + w.total, 0)
+  const hours = priced.reduce((s, w) => s + w.minutes, 0) / 60
+  const ids = new Set(mine.map((j) => j.id))
+  const costs = expenses.filter((e) => !e.recurring && e.date <= t && (e.clientId === client.id || ids.has(e.jobId))).reduce((s, e) => s + (Number(e.amount) || 0), 0)
+  const open = invoices.filter((i) => i.clientId === client.id && i.status === 'open')
+  const ready = readyToInvoice(mine, invoices)
+  const sum = (list) => list.reduce((s, x) => s + (Number(x.amount) || 0), 0)
+  return {
+    ltv: clientLTV(client.id, jobs),
+    jobCount: priced.length,
+    since: past.reduce((m, j) => (!m || j.date < m ? j.date : m), ''),
+    avgJob: priced.length ? earned / priced.length : null,
+    avgCost: priced.length && costs > 0 ? costs / priced.length : null,
+    perHour: hours > 0 ? earned / hours : null,
+    unpaid: sum(open), unpaidCount: open.length,
+    ready: sum(ready), readyCount: ready.length,
+  }
 }
 
 // Actual booked revenue per calendar month, keyed 'YYYY-MM', from the job schedule.

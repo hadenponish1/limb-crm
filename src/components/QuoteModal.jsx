@@ -3,6 +3,7 @@ import { Icon } from './icons'
 import { SERVICES, isoLocal } from '../lib/store'
 import ClientSearchSelect from './ClientSearchSelect'
 import AddressAutocomplete from './AddressAutocomplete'
+import RateHint from './RateHint'
 import { geocode } from '../lib/geocode'
 
 // Estimate creator/editor. A quote is a project service line with stage 'draft' or 'quoted' (sent)
@@ -17,11 +18,12 @@ const CONFIDENCE = [
 const PROJECT_FIRST = ['Landscape Design', 'Hardscape / Patio', 'Seasonal Cleanup', 'Sod / Lawn Install', 'Tree & Shrub Care', 'Mulch & Beds', 'Hauling / Trash Clean-out']
 const SVC_OPTIONS = [...PROJECT_FIRST, ...SERVICES.filter((s) => !PROJECT_FIRST.includes(s))]
 
-export default function QuoteModal({ clients, editing, onClose, onSaved, addClient, upsertService }) {
+// Pass `lockClientId` to start a new estimate for one client (hides the client picker).
+export default function QuoteModal({ clients, editing, lockClientId, onClose, onSaved, addClient, upsertService }) {
   const isEdit = !!editing
   const base = editing?.service
   const [target, setTarget] = useState(isEdit ? 'existing' : (clients.length ? 'existing' : 'new'))
-  const [clientId, setClientId] = useState(editing?.clientId || clients[0]?.id || '')
+  const [clientId, setClientId] = useState(editing?.clientId || lockClientId || clients[0]?.id || '')
 
   // new-prospect fields
   const [prospect, setProspect] = useState({ name: '', contact: '', phone: '', address: '' })
@@ -36,7 +38,7 @@ export default function QuoteModal({ clients, editing, onClose, onSaved, addClie
   const [stage, setStage] = useState(isEdit ? (base.stage || 'quoted') : 'draft')
   const [saving, setSaving] = useState(false)
 
-  const editClient = isEdit ? clients.find((c) => c.id === editing.clientId) : null
+  const editClient = clients.find((c) => c.id === clientId)
 
   async function submit(e) {
     e.preventDefault()
@@ -71,13 +73,13 @@ export default function QuoteModal({ clients, editing, onClose, onSaved, addClie
         <div className="modal-head">
           <div>
             <div className="card-title">{isEdit ? 'Edit estimate' : 'New estimate'}</div>
-            <div className="page-sub">{isEdit ? editClient?.name : 'Ballpark a project so it shows in your projections'}</div>
+            <div className="page-sub">{isEdit || lockClientId ? editClient?.name : 'Ballpark a project so it shows in your projections'}</div>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}><Icon.x /></button>
         </div>
 
         <div className="modal-body">
-          {!isEdit && (
+          {!isEdit && !lockClientId && (
             <div className="field">
               <label>Who's this for?</label>
               <div className="seg">
@@ -87,7 +89,7 @@ export default function QuoteModal({ clients, editing, onClose, onSaved, addClie
             </div>
           )}
 
-          {!isEdit && target === 'existing' && (
+          {!isEdit && !lockClientId && target === 'existing' && (
             <div className="field">
               <label>Client</label>
               <ClientSearchSelect clients={clients} value={clientId} onChange={setClientId} />
@@ -138,6 +140,7 @@ export default function QuoteModal({ clients, editing, onClose, onSaved, addClie
             <div className="field"><label>Ballpark amount</label><input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" required /></div>
             <div className="field"><label>Estimated start</label><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required /></div>
           </div>
+          {target === 'existing' && <RateHint client={editClient} />}
           <div className="field">
             <label>Confidence</label>
             <select value={confidence} onChange={(e) => setConfidence(Number(e.target.value))}>

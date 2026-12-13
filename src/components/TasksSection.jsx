@@ -25,7 +25,7 @@ export default function TasksSection({ client, addTask, updateTask, toggleTask, 
 
   return (
     <>
-      <div className="section-label" style={{ marginTop: 20 }}>Tasks &amp; reminders{openCount ? ` · ${openCount} open` : ''}</div>
+      <div className="card-title" style={{ fontSize: 16, marginBottom: 10 }}>Reminders{openCount ? <span className="tcount">{openCount} open</span> : null}</div>
       <form onSubmit={submit} style={{ marginBottom: 14 }}>
         <div className="chip-row" style={{ marginBottom: 8 }}>
           {TASK_PRESETS.map((p) => (
