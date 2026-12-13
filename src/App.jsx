@@ -141,6 +141,15 @@ export default function App() {
       </nav>
 
       {showLead && <LeadModal onClose={() => setShowLead(false)} onSave={store.addClient} />}
+      {store.saveError && (
+        <div className="save-error" role="alert">
+          <div>
+            <b>Your last change ({store.saveError.what}) didn’t save.</b>
+            <span>{store.saveError.why} Refreshing will undo it.</span>
+          </div>
+          <button className="btn btn-sm btn-ghost" onClick={store.clearSaveError}>Dismiss</button>
+        </div>
+      )}
       <AutoGeocoder clients={store.clients} updateClient={store.updateClient} enabled={!store.loading} />
     </div>
   )

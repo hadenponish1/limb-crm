@@ -215,12 +215,33 @@ if (!isCloud) assignLocalPOs()
 // Track in-flight client/job writes, so invoicing can wait for them to land before
 // the server reads the job's amount and completion from the database.
 const inflight = new Set()
-const track = (p) => { inflight.add(p); p.finally(() => inflight.delete(p)); return p }
+let writes = 0 // how many writes have started, so a load can tell if it was overtaken
+const track = (p) => { writes += 1; inflight.add(p); p.finally(() => inflight.delete(p)); return p }
 const settleWrites = () => Promise.allSettled([...inflight])
 
-// Background Supabase writes (optimistic UI already updated). Errors are logged.
+// The screen updates before the database answers, so a rejected write looks saved until the
+// next refresh. Every write goes through save(), which puts a warning on screen if it fails.
+let saveError = null
+const clearSaveError = () => { saveError = null; notify() }
+const SETUP_FILES = [[/materials/, 'add-job-materials.sql'], [/po_group/, 'add-job-groups.sql'], [/hourly_rate|client_files/, 'add-client-files.sql'], [/'tasks'|\.tasks/, 'add-client-tasks.sql'], [/completed_at|invoices/, 'add-invoicing.sql'], [/time_off/, 'add-time-off-table.sql'], [/quantity|service_id/, 'add-job-costing.sql'], [/'notes'|\.notes/, 'add-job-notes.sql'], [/expenses/, 'add-expenses-table.sql']]
+function saveFailed(what, error) {
+  console.error('Not saved:', what, error)
+  const msg = error.message || ''
+  const missing = ['PGRST204', 'PGRST205', '42703', '42P01'].includes(error.code)
+  const file = missing && SETUP_FILES.find(([re]) => re.test(msg))?.[1]
+  const why = file ? `The database needs a one-time update: run supabase/${file} in Supabase.`
+    : /fetch|network|load failed/i.test(msg) ? 'Couldn’t reach the database. Check your connection.'
+      : /jwt/i.test(msg) ? 'Your sign-in expired. Sign out and back in.' : msg
+  saveError = { what, why }
+  notify()
+}
+const save = (what, query) => track(query.then(({ data, error }) => { if (error) saveFailed(what, error); return { data, error } }))
+
+// Background Supabase writes (optimistic UI already updated).
 const cloud = {
   async load() {
+    await settleWrites()
+    const writesBefore = writes
     const startedAt = new Date(Date.now() - 10000).toISOString()
     const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }, { data: fRows, error: e6 }] = await Promise.all([
       supabase.from('clients').select('*').order('created_at', { ascending: true }),
@@ -232,7 +253,13 @@ const cloud = {
       supabase.from('invoices').select('*').order('created_at', { ascending: false }),
       supabase.from('client_files').select('*').order('created_at', { ascending: false }),
     ])
-    if (e1 || e2) console.error('Load failed', e1 || e2)
+    // Something was saved while this was loading, so what came back may be older than what's
+    // on screen. Read again instead of putting the old version back.
+    if (writes !== writesBefore) return cloud.load()
+    if (e1 || e2) {
+      console.error('Load failed', e1 || e2)
+      if (!loading) return // a refresh that failed: keep what's on screen
+    }
     if (e3) console.warn('Expenses not loaded (run supabase/add-expenses-table.sql):', e3.message)
     if (e4) console.warn('Time off not loaded (run supabase/add-time-off-table.sql):', e4.message)
     if (e5) console.warn('Invoices not loaded (run supabase/add-invoicing.sql):', e5.message)
@@ -246,39 +273,38 @@ const cloud = {
     loading = false
     notify()
   },
-  insertClient: (c) => track(supabase.from('clients').insert(clientToRow(c)).then(({ error }) => error && console.error(error))),
-  insertClients: (cs) => supabase.from('clients').insert(cs.map(clientToRow)).then(({ error }) => error && console.error(error)),
-  updateClient: (c) => track(supabase.from('clients').update(clientToRow(c)).eq('id', c.id).then(({ error }) => error && console.error(error))),
+  insertClient: (c) => save('new client', supabase.from('clients').insert(clientToRow(c))),
+  insertClients: (cs) => save('imported clients', supabase.from('clients').insert(cs.map(clientToRow))),
+  updateClient: (c) => save('client change', supabase.from('clients').update(clientToRow(c)).eq('id', c.id)),
   // targeted tasks update — keeps clientToRow free of tasks so other client writes
   // work even before the tasks column is migrated (supabase/add-client-tasks.sql)
-  updateClientTasks: (id, tasks) => supabase.from('clients').update({ tasks }).eq('id', id).then(({ error }) => error && console.error(error)),
+  updateClientTasks: (id, tasks) => save('reminder', supabase.from('clients').update({ tasks }).eq('id', id)),
   // targeted for the same reason (supabase/add-client-files.sql adds the column)
-  updateClientRate: (id, rate) => supabase.from('clients').update({ hourly_rate: rate }).eq('id', id).then(({ error }) => error && console.error('Hourly rate not saved (run supabase/add-client-files.sql):', error.message)),
-  updateFile: (id, patch) => supabase.from('client_files').update(patch).eq('id', id).then(({ error }) => error && console.error(error)),
-  deleteFile: (id) => supabase.from('client_files').delete().eq('id', id).then(({ error }) => error && console.error(error)),
-  deleteClients: (ids) => supabase.from('clients').delete().in('id', ids).then(({ error }) => error && console.error(error)),
+  updateClientRate: (id, rate) => save('hourly rate', supabase.from('clients').update({ hourly_rate: rate }).eq('id', id)),
+  updateFile: (id, patch) => save('photo caption', supabase.from('client_files').update(patch).eq('id', id)),
+  deleteFile: (id) => save('file delete', supabase.from('client_files').delete().eq('id', id)),
+  deleteClients: (ids) => save('client delete', supabase.from('clients').delete().in('id', ids)),
   // The database assigns PO numbers, so read the saved rows back and copy each new
   // job's PO into the app (select('*') still works before the PO column exists).
-  insertJobs: (jobs) => track(supabase.from('jobs').insert(jobs.map(jobToRow)).select('*').then(({ data, error }) => {
-    if (error) return console.error(error)
+  insertJobs: (jobs) => save(jobs.length > 1 ? 'new jobs' : 'new job', supabase.from('jobs').insert(jobs.map(jobToRow)).select('*')).then(({ data }) => {
     const po = {}
     ;(data || []).forEach((r) => { if (r.po_number != null) po[r.id] = r.po_number })
     if (Object.keys(po).length) {
       state = { ...state, jobs: state.jobs.map((j) => (po[j.id] != null ? { ...j, poNumber: po[j.id] } : j)) }
       notify()
     }
-  })),
-  deleteJob: (id) => supabase.from('jobs').delete().eq('id', id).then(({ error }) => error && console.error(error)),
-  deleteJobs: (ids) => supabase.from('jobs').delete().in('id', ids).then(({ error }) => error && console.error(error)),
-  updateJob: (id, patch) => track(supabase.from('jobs').update(jobPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error))),
-  insertInvoice: (i) => supabase.from('invoices').insert(invoiceToRow(i)).then(({ error }) => error && console.error(error)),
-  updateInvoice: (id, patch) => supabase.from('invoices').update(invoicePatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
-  insertExpense: (e) => supabase.from('expenses').insert(expenseToRow(e)).then(({ error }) => error && console.error(error)),
-  updateExpense: (id, patch) => supabase.from('expenses').update(expensePatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
-  deleteExpense: (id) => supabase.from('expenses').delete().eq('id', id).then(({ error }) => error && console.error(error)),
-  insertTimeOff: (t) => supabase.from('time_off').insert(timeOffToRow(t)).then(({ error }) => error && console.error(error)),
-  updateTimeOff: (id, patch) => supabase.from('time_off').update(timeOffPatchToRow(patch)).eq('id', id).then(({ error }) => error && console.error(error)),
-  deleteTimeOff: (id) => supabase.from('time_off').delete().eq('id', id).then(({ error }) => error && console.error(error)),
+  }),
+  deleteJob: (id) => save('job delete', supabase.from('jobs').delete().eq('id', id)),
+  deleteJobs: (ids) => save('job delete', supabase.from('jobs').delete().in('id', ids)),
+  updateJob: (id, patch) => save('job change', supabase.from('jobs').update(jobPatchToRow(patch)).eq('id', id)),
+  insertInvoice: (i) => save('payment record', supabase.from('invoices').insert(invoiceToRow(i))),
+  updateInvoice: (id, patch) => save('invoice change', supabase.from('invoices').update(invoicePatchToRow(patch)).eq('id', id)),
+  insertExpense: (e) => save('new expense', supabase.from('expenses').insert(expenseToRow(e))),
+  updateExpense: (id, patch) => save('expense change', supabase.from('expenses').update(expensePatchToRow(patch)).eq('id', id)),
+  deleteExpense: (id) => save('expense delete', supabase.from('expenses').delete().eq('id', id)),
+  insertTimeOff: (t) => save('new time off', supabase.from('time_off').insert(timeOffToRow(t))),
+  updateTimeOff: (id, patch) => save('time off change', supabase.from('time_off').update(timeOffPatchToRow(patch)).eq('id', id)),
+  deleteTimeOff: (id) => save('time off delete', supabase.from('time_off').delete().eq('id', id)),
 }
 
 // Services (projects / recurring) get their PO from the database's next_po() the
@@ -407,21 +433,21 @@ export function useStore() {
     }
     commit()
     if (isCloud) {
-      (async () => {
+      track((async () => {
         // Reassign everything BEFORE deleting the old clients, or deleting them would take it
         // along. If the jobs don't move, stop: duplicates are better than lost work.
         const reassign = (table) => supabase.from(table).update({ client_id: primaryId }).in('client_id', otherIds).then(({ error }) => error)
         const jobsErr = await reassign('jobs')
         const filesErr = await reassign('client_files')
         const noFilesTable = ['PGRST205', '42P01'].includes(filesErr?.code)
-        if (jobsErr || (filesErr && !noFilesTable)) { console.error('Merge stopped, nothing deleted', jobsErr || filesErr); return }
+        if (jobsErr || (filesErr && !noFilesTable)) { saveFailed('merge', jobsErr || filesErr); return }
         for (const t of ['expenses', 'invoices']) { const e = await reassign(t); if (e) console.warn(t, e.message) }
         const { error } = await supabase.from('clients').update(clientToRow(merged)).eq('id', primaryId)
-        if (error) { console.error('Merge stopped, nothing deleted', error); return }
+        if (error) { saveFailed('merge', error); return }
         if (merged.tasks.length) await cloud.updateClientTasks(primaryId, merged.tasks)
         if (merged.hourlyRate != null) await cloud.updateClientRate(primaryId, merged.hourlyRate)
         await cloud.deleteClients(otherIds)
-      })()
+      })())
     }
     return { jobs: reassignIds.length, removed: otherIds.length }
   }, [])
@@ -795,7 +821,7 @@ export function useStore() {
   }, [])
 
   return {
-    ...state, loading, cloud: isCloud,
+    ...state, loading, cloud: isCloud, saveError, clearSaveError,
     addClient, updateClient, deleteClient, deleteClients, mergeClients, addNote, deleteNote, upsertService, removeService,
     addTask, toggleTask, updateTask, deleteTask,
     setHourlyRate, uploadFile, addLink, captionFile, deleteFile,
