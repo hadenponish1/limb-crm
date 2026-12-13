@@ -71,15 +71,14 @@ export function DropZone({ uploads, photos, children }) {
   )
 }
 
-export function PhotoGrid({ photos, onOpen, more }) {
+function PhotoGrid({ photos, onOpen }) {
   const url = useFileUrls(photos.map((p) => p.thumbPath))
   return (
     <div className="ph-grid">
-      {photos.map((p, i) => (
+      {photos.map((p) => (
         <button type="button" key={p.id} className="ph" onClick={() => onOpen(p.id)} aria-label={p.caption || `Photo from ${dayLabel(when(p))}`}>
           {url(p.thumbPath) && <img src={url(p.thumbPath)} alt="" loading="lazy" />}
-          {p.caption && !(more && i === photos.length - 1) && <span className="ph-cap">{p.caption}</span>}
-          {more > 0 && i === photos.length - 1 && <span className="ph-more">+{more}</span>}
+          {p.caption && <span className="ph-cap">{p.caption}</span>}
         </button>
       ))}
     </div>

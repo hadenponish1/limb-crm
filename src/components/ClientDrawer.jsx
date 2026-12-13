@@ -9,24 +9,25 @@ import JobDetail from './JobDetail'
 import QuoteModal from './QuoteModal'
 import RescheduleModal from './RescheduleModal'
 import PropertyMap from './PropertyMap'
-import { DocList, DropZone, Lightbox, LinkForm, PhotoGrid, PhotosTab, PickButton, UploadStatus, docsOf, photosOf, useUploads } from './ClientFiles'
+import { DocList, DropZone, Lightbox, LinkForm, PhotosTab, PickButton, UploadStatus, docsOf, photosOf, useUploads } from './ClientFiles'
 import { geocode } from '../lib/geocode'
 import { directionsUrl } from '../lib/maps'
 import { money, dayParts, fmtDate, fmtTime } from '../lib/format'
 import { clientMRR, clientStats, projectLines } from '../lib/metrics'
 import { isQuoteLine, quoteDate } from '../lib/quotes'
+import { INVOICE_STATUS, activeInvoiceMap } from '../lib/billing'
 import { googleCalendarUrl } from '../lib/calendar'
 
 const FIELDS = ['name', 'contact', 'phone', 'email', 'address', 'status', 'source', 'services']
 const STAGE_ORDER = { quoted: 0, draft: 1, won: 2, lost: 3 }
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-// Everything about one client. Overview shows the property, money, photos, estimates, visits
-// and notes at a glance; the other tabs are the full lists and the edit form.
+// Everything about one client. Overview is the property, contact details and last job; photos,
+// notes, reminders, estimates and jobs each have a tab. Pass `focusTaskId` to open on a reminder.
 export default function ClientDrawer({ client, onClose, focusTaskId }) {
   const store = useStore()
   const { clients, jobs, timeOff = [], files = [], addJob, deleteJob, updateJob, updateClient, upsertService } = store
-  const [tab, setTabId] = useState('overview')
+  const [tab, setTabId] = useState(focusTaskId ? 'reminders' : 'overview')
   const panel = useRef(null)
   const tabBar = useRef(null)
   // On a phone the header scrolls away, so start each tab at its top, just under the tab bar.
@@ -37,6 +38,7 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
   }
   const [f, setF] = useState(client)
   const [dirty, setDirty] = useState(false)
+  const [editing, setEditing] = useState(false) // contact details form
   const [saving, setSaving] = useState(false)
   const [openLine, setOpenLine] = useState(null)
   const [sched, setSched] = useState(null)     // { jobType, serviceId } | null
@@ -46,7 +48,12 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
   const [photoId, setPhotoId] = useState(null)
   const uploads = useUploads(client.id)
 
-  useEffect(() => { setF(client); setDirty(false); setOpenLine(null); setTabId('overview') }, [client.id])
+  useEffect(() => { setF(client); setDirty(false); setEditing(false); setOpenLine(null); setTabId(focusTaskId ? 'reminders' : 'overview') }, [client.id])
+  // On a phone the tab bar scrolls sideways, so keep the open tab in view.
+  useEffect(() => {
+    const on = tabBar.current?.nextElementSibling?.querySelector('.on')
+    if (on) on.parentElement.scrollLeft = on.offsetLeft - on.parentElement.offsetLeft - 60
+  }, [tab])
   // Keep the form synced with the store whenever there are no pending local edits
   // (e.g. after scheduling a job adds a new service line to this client).
   useEffect(() => { if (!dirty) setF(client) }, [client])
@@ -69,7 +76,7 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
   // Save unsaved edits before opening a dialog that also writes to this client.
   function commit() {
     if (dirty) updateClient(client.id, formPatch())
-    setDirty(false)
+    setDirty(false); setEditing(false)
   }
   async function save() {
     setSaving(true)
@@ -79,7 +86,7 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
       if (coords) { patch.lat = coords.lat; patch.lng = coords.lng }
     }
     updateClient(client.id, patch)
-    setDirty(false)
+    setDirty(false); setEditing(false)
     setSaving(false)
   }
 
@@ -106,13 +113,18 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
   const quotes = projectLines(client).filter((l) => isQuoteLine(l) || l.sheetUrl)
     .sort((a, b) => STAGE_ORDER[a.stage || 'quoted'] - STAGE_ORDER[b.stage || 'quoted'] || (quoteDate(b, client) || '').localeCompare(quoteDate(a, client) || ''))
   const job = jobs.find((j) => j.id === jobId)
+  const lastJob = clientJobs.filter((j) => j.date < today || j.completedAt).pop()
+  const nextJob = upcoming.find((j) => !j.completedAt)
+  const lastInvoice = lastJob && activeInvoiceMap(store.invoices)[lastJob.id]
+  const editingHere = editing && tab === 'overview'
 
   const TABS = [
     ['overview', 'Overview'],
     ['photos', 'Photos', photos.length],
+    ['notes', 'Notes', (client.notes || []).length],
+    ['reminders', 'Reminders', (client.tasks || []).filter((t) => !t.done).length],
     ['files', 'Estimates & files', quotes.length + docs.length],
     ['jobs', 'Services & jobs', (client.services || []).length],
-    ['details', 'Details'],
   ]
 
   return (
@@ -122,14 +134,7 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
           <div className="drawer-head cl-head">
             <Avatar name={f.name || client.name} service={client.services?.[0]?.service} />
             <div className="cl-id">
-              <div className="cl-name"><h2>{client.name}</h2><StatusBadge status={client.status} /><SourceBadge source={client.source} /></div>
-              <div className="cl-contact">
-                {client.contact && client.contact !== client.name && <span>{client.contact}</span>}
-                {client.phone && <a href={`tel:${client.phone.replace(/[^\d+]/g, '')}`}><Icon.phone />{client.phone}</a>}
-                {client.phone && <a href={`sms:${client.phone.replace(/[^\d+]/g, '')}`}><Icon.message />Text</a>}
-                {client.email && <a href={`mailto:${client.email}`}><Icon.mail />{client.email}</a>}
-                {!client.phone && !client.email && <button type="button" className="linklike" onClick={() => setTab('details')}>Add phone or email</button>}
-              </div>
+              <div className="cl-name"><h2>{client.name}</h2><StatusBadge status={client.status} /></div>
             </div>
             <button type="button" className="icon-btn" onClick={close} aria-label="Close"><Icon.x /></button>
           </div>
@@ -146,49 +151,35 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
           <div className="drawer-body cl-body" key={tab}>
             {tab === 'overview' && (
               <div className="cl-grid">
+                <PropertyPanel client={client} updateClient={updateClient} onEdit={() => setEditing(true)} />
                 <div className="cl-col">
-                  <PropertyPanel client={client} updateClient={updateClient} onEdit={() => setTab('details')} />
-                  <section className="card cl-pad cl-tasks">
-                    <TasksSection key={client.id} client={client} addTask={store.addTask} updateTask={store.updateTask} toggleTask={store.toggleTask} deleteTask={store.deleteTask} focusTaskId={focusTaskId} />
-                  </section>
-                  <Notes key={`n-${client.id}`} client={client} addNote={store.addNote} deleteNote={store.deleteNote} />
-                </div>
-                <div className="cl-col">
-                  <section className="card panel cl-photos">
+                  <section className="card panel">
                     <div className="panel-head">
-                      <div className="card-title">Photos</div>
-                      {photos.length > 0 && <button type="button" className="linklike" onClick={() => setTab('photos')}>See all {photos.length}</button>}
+                      <div className="card-title">Details</div>
+                      {!editing && <button type="button" className="linklike" onClick={() => setEditing(true)}>Edit</button>}
                     </div>
-                    <DropZone uploads={uploads} photos>
-                      <div className="cl-pad">
-                        <UploadStatus uploads={uploads} />
-                        {photos.length > 0
-                          ? <PhotoGrid photos={photos.slice(0, 6)} more={photos.length - 6} onOpen={setPhotoId} />
-                          : <p className="cl-none">No photos of this property yet.</p>}
-                        <PickButton uploads={uploads} photos className="btn btn-ghost btn-sm"><Icon.plus /> Add photos</PickButton>
-                      </div>
-                    </DropZone>
+                    {editing ? <DetailsForm f={f} set={set} /> : <Details client={client} onEdit={() => setEditing(true)} />}
                   </section>
-                  <section className="card panel cl-quotes">
+                  <section className="card panel">
                     <div className="panel-head">
-                      <div className="card-title">Estimates &amp; files</div>
-                      <button type="button" className="linklike" onClick={() => setTab('files')}>{quotes.length + docs.length > 5 ? `See all ${quotes.length + docs.length}` : 'Add or manage'}</button>
-                    </div>
-                    {quotes.slice(0, 5).map((l) => <QuoteRow key={l.id} line={l} client={client} onEdit={() => openQuote({ line: l })} />)}
-                    <DocList docs={docs.slice(0, Math.max(0, 5 - quotes.length))} />
-                    {quotes.length + docs.length === 0 && <p className="panel-empty">No estimates, proposals or links yet.</p>}
-                  </section>
-                  <section className="card panel cl-jobs">
-                    <div className="panel-head">
-                      <div className="card-title">Coming up</div>
+                      <div className="card-title">Last job</div>
                       <button type="button" className="linklike" onClick={() => setTab('jobs')}>All jobs</button>
                     </div>
-                    {upcoming.slice(0, 4).map((j) => <JobRow key={j.id} job={j} onOpen={() => setJobId(j.id)} />)}
-                    {upcoming.length === 0 && <p className="panel-empty">Nothing scheduled.{past[0] ? ` Last job was ${fmtDate(past[0].date, { month: 'short', day: 'numeric', year: 'numeric' })}.` : ''}</p>}
-                    <div className="cl-pad"><button type="button" className="btn btn-ghost btn-sm" onClick={() => openScheduler({})}><Icon.plus /> Schedule job</button></div>
+                    {lastJob
+                      ? <JobRow job={lastJob} onOpen={() => setJobId(lastJob.id)}>{lastInvoice && <span className={`badge ${INVOICE_STATUS[lastInvoice.status]?.cls || 'src'}`}>{INVOICE_STATUS[lastInvoice.status]?.label || lastInvoice.status}</span>}</JobRow>
+                      : <p className="panel-empty">No finished jobs yet.</p>}
+                    {nextJob && <p className="cl-next">Next up: {nextJob.title}, {fmtDate(nextJob.date, { weekday: 'short', month: 'short', day: 'numeric' })}</p>}
                   </section>
                 </div>
               </div>
+            )}
+
+            {tab === 'notes' && <Notes key={client.id} client={client} addNote={store.addNote} deleteNote={store.deleteNote} />}
+
+            {tab === 'reminders' && (
+              <section className="card cl-pad cl-single">
+                <TasksSection key={client.id} client={client} addTask={store.addTask} updateTask={store.updateTask} toggleTask={store.toggleTask} deleteTask={store.deleteTask} focusTaskId={focusTaskId} />
+              </section>
             )}
 
             {tab === 'photos' && <PhotosTab photos={photos} uploads={uploads} onOpen={setPhotoId} />}
@@ -219,36 +210,16 @@ export default function ClientDrawer({ client, onClose, focusTaskId }) {
                 </div>
               </div>
             )}
-
-            {tab === 'details' && (
-              <div className="cl-form">
-                <div className="field"><label htmlFor="cl-name">Account name</label><input id="cl-name" value={f.name} onChange={set('name')} /></div>
-                <div className="field-row">
-                  <div className="field"><label htmlFor="cl-contact">Contact</label><input id="cl-contact" value={f.contact || ''} onChange={set('contact')} /></div>
-                  <div className="field"><label htmlFor="cl-phone">Phone</label><input id="cl-phone" type="tel" value={f.phone || ''} onChange={set('phone')} /></div>
-                </div>
-                <div className="field"><label htmlFor="cl-email">Email</label><input id="cl-email" type="email" value={f.email || ''} onChange={set('email')} /></div>
-                <div className="field"><label htmlFor="cl-address">Property address</label><input id="cl-address" value={f.address || ''} onChange={set('address')} /></div>
-                <div className="field-row">
-                  <div className="field"><label htmlFor="cl-status">Account stage</label>
-                    <select id="cl-status" value={f.status} onChange={set('status')}><option value="lead">Lead</option><option value="active">Active client</option></select>
-                  </div>
-                  <div className="field"><label htmlFor="cl-source">Source</label>
-                    <select id="cl-source" value={f.source || 'Other'} onChange={set('source')}>{SOURCES.map((s) => <option key={s}>{s}</option>)}</select>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
-          {(dirty || saving || tab === 'details') && (
+          {(dirty || saving || editingHere) && (
             <div className="drawer-foot">
-              {tab === 'details'
+              {editingHere
                 ? <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={remove}><Icon.trash /> Delete client</button>
                 : <span className="page-sub" style={{ display: 'block' }}>You have unsaved changes.</span>}
               <div style={{ display: 'flex', gap: 8 }}>
-                {dirty && <button type="button" className="btn btn-ghost" onClick={() => { setF(client); setDirty(false) }}>Discard</button>}
-                <button type="button" className="btn btn-primary" onClick={save} disabled={!dirty || saving}>{saving ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
+                <button type="button" className="btn btn-ghost" onClick={() => { setF(client); setDirty(false); setEditing(false) }}>{editingHere ? 'Cancel' : 'Discard'}</button>
+                <button type="button" className="btn btn-primary" onClick={save} disabled={!dirty || saving}>{saving ? 'Saving…' : 'Save changes'}</button>
               </div>
             </div>
           )}
@@ -302,6 +273,44 @@ function Stats({ client, store }) {
   )
 }
 
+const dialable = (phone) => phone.replace(/[^\d+]/g, '')
+
+function Details({ client: c, onEdit }) {
+  const add = (what) => <button type="button" className="linklike" onClick={onEdit}>Add {what}</button>
+  return (
+    <dl className="cl-dl">
+      <div><dt>Contact</dt><dd>{c.contact || add('contact')}</dd></div>
+      <div><dt>Phone</dt><dd>{c.phone ? <><a href={`tel:${dialable(c.phone)}`}>{c.phone}</a><a className="cl-text" href={`sms:${dialable(c.phone)}`}><Icon.message /> Text</a></> : add('phone')}</dd></div>
+      <div><dt>Email</dt><dd>{c.email ? <a href={`mailto:${c.email}`}>{c.email}</a> : add('email')}</dd></div>
+      <div><dt>Lead source</dt><dd>{c.source ? <SourceBadge source={c.source} /> : add('source')}</dd></div>
+      <div><dt>Stage</dt><dd>{c.status === 'lead' ? 'Lead' : 'Active client'}</dd></div>
+      {c.createdAt && <div><dt>Added</dt><dd>{fmtDate(c.createdAt, { month: 'short', day: 'numeric', year: 'numeric' })}</dd></div>}
+    </dl>
+  )
+}
+
+function DetailsForm({ f, set }) {
+  return (
+    <div className="cl-pad">
+      <div className="field"><label htmlFor="cl-name">Account name</label><input id="cl-name" value={f.name} onChange={set('name')} /></div>
+      <div className="field-row">
+        <div className="field"><label htmlFor="cl-contact">Contact</label><input id="cl-contact" value={f.contact || ''} onChange={set('contact')} /></div>
+        <div className="field"><label htmlFor="cl-phone">Phone</label><input id="cl-phone" type="tel" value={f.phone || ''} onChange={set('phone')} /></div>
+      </div>
+      <div className="field"><label htmlFor="cl-email">Email</label><input id="cl-email" type="email" value={f.email || ''} onChange={set('email')} /></div>
+      <div className="field"><label htmlFor="cl-address">Property address</label><input id="cl-address" value={f.address || ''} onChange={set('address')} /></div>
+      <div className="field-row">
+        <div className="field" style={{ marginBottom: 0 }}><label htmlFor="cl-status">Stage</label>
+          <select id="cl-status" value={f.status} onChange={set('status')}><option value="lead">Lead</option><option value="active">Active client</option></select>
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}><label htmlFor="cl-source">Lead source</label>
+          <select id="cl-source" value={f.source || 'Other'} onChange={set('source')}>{SOURCES.map((s) => <option key={s}>{s}</option>)}</select>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PropertyPanel({ client, updateClient, onEdit }) {
   const [moving, setMoving] = useState(false)
   const located = client.lat != null && client.lng != null
@@ -309,7 +318,7 @@ function PropertyPanel({ client, updateClient, onEdit }) {
     <section className="card cl-map">
       {located
         ? <PropertyMap lat={client.lat} lng={client.lng} moving={moving} onMove={(at) => updateClient(client.id, at)} />
-        : <div className="pmap pmap-none"><Icon.pin /><span>{client.address ? 'This address couldn’t be found on the map. Check its spelling in Details.' : 'Add an address to see the property here.'}</span></div>}
+        : <div className="pmap pmap-none"><Icon.pin /><span>{client.address ? 'This address couldn’t be found on the map. Edit the details to check its spelling.' : 'Add an address to see the property here.'}</span></div>}
       <div className="cl-addr">
         <span>{moving ? 'Drag the pin onto the property.' : client.address || 'No address yet'}</span>
         {moving ? <button type="button" className="btn btn-primary btn-sm" onClick={() => setMoving(false)}>Done</button> : (
@@ -452,13 +461,13 @@ function Notes({ client, addNote, deleteNote }) {
     setNote('')
   }
   return (
-    <section className="card cl-pad cl-notes">
-      <div className="card-title" style={{ fontSize: 16, marginBottom: 10 }}>Notes</div>
+    <section className="card cl-pad cl-notes cl-single">
       <form onSubmit={submit} style={{ marginBottom: 12 }}>
-        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} aria-label="New note" placeholder="Gate codes, site details, follow-ups…" />
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} aria-label="New note" placeholder="Gate codes, site details, follow-ups…" />
         {note.trim() && <button className="btn btn-primary btn-sm" type="submit" style={{ marginTop: 8 }}>Save note</button>}
       </form>
       <div className="note-list">
+        {notes.length === 0 && <p className="cl-none">No notes yet.</p>}
         {notes.map((n) => (
           <div className="note" key={n.id}>
             <div className="note-body">{n.text}</div>
