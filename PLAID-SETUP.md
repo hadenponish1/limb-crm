@@ -19,10 +19,14 @@ Supabase → SQL Editor → paste `supabase/add-bank-sync.sql` → Run. The "des
 about two access rules it replaces; no data is touched.
 
 ## 3. Plaid account
-1. Sign up at https://dashboard.plaid.com/signup and choose the **Trial** plan (free, real data,
-   up to 10 connections ever; disconnecting doesn't give one back).
+1. Sign up at https://dashboard.plaid.com/signup, then fill out the Trial form at
+   https://dashboard.plaid.com/trial-plan (free, real data, up to 10 connections ever;
+   disconnecting doesn't give one back). Don't press "Get Production access": that's the paid
+   application, and it can't be switched back to a Trial.
 2. Developers → API → **Allowed redirect URIs** → add `https://limb-crm-production.up.railway.app/`
-3. Developers → Keys → keep the **client_id** and the **Production** secret handy for step 4.
+3. Customize → Link → default customization → Data Transparency → tick "Do business accounting
+   and tax preparation", United States and English only → **Publish**.
+4. Developers → Keys → keep the **client_id** and the **Production** secret handy for step 4.
 
 ## 4. Keys and deploy
 Supabase → Edge Functions → Secrets → add:
@@ -59,5 +63,7 @@ CRM → Expenses → pick a start date → **Connect card** → Chase → tick y
 | "Card syncing isn't set up yet" | Step 4: deploy the function. |
 | "Plaid's keys aren't set yet" | Step 4: add the secrets. |
 | "The database isn't ready" | Step 2. |
+| "Data Transparency Messaging use case is required" | Step 3, item 3. |
+| "Your account is not enabled for transactions" | The Trial or Production request isn't approved yet, or doesn't include Transactions. Check https://dashboard.plaid.com/settings/team/products |
 | Anything about a redirect URI | The address in step 3 and `PLAID_REDIRECT_URI` must match exactly. |
 | "invalid client_id or secret" | Use the Production secret, not Sandbox. |
