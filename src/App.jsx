@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useStore } from './lib/store'
 import { supabase } from './lib/supabase'
+import { isBankReturn } from './lib/bank'
 import { Icon } from './components/icons'
 import LeadModal from './components/LeadModal'
 import AutoGeocoder from './components/AutoGeocoder'
@@ -37,7 +38,7 @@ const TITLES = {
 
 export default function App() {
   const store = useStore()
-  const [tab, setTab] = useState('dashboard')
+  const [tab, setTab] = useState(isBankReturn() ? 'expenses' : 'dashboard') // back from the bank's sign-in page
   const [showLead, setShowLead] = useState(false)
   const [focusClient, setFocusClient] = useState(null)   // client id to open in the drawer
   const [metricsAnchor, setMetricsAnchor] = useState(null) // section to scroll to on Metrics

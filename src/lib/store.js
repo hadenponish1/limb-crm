@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase, isCloud } from './supabase'
 import { billingBlocker } from './billing'
 import { stampQuote } from './quotes'
+import { money2, fmtDate } from './format'
 import { prepareUpload, putBlob, removeBlobs, SETUP_HINT } from './files'
 
 const KEY = 'limb-crm:v3'
@@ -162,12 +163,16 @@ const invoiceToRow = (i) => ({ id: i.id, client_id: i.clientId, job_id: i.jobId,
 const INVOICE_COLS = { status: 'status', method: 'method', paidAt: 'paid_at' }
 const invoicePatchToRow = (patch) => { const r = {}; for (const k in patch) if (INVOICE_COLS[k]) r[INVOICE_COLS[k]] = patch[k]; return r }
 
-const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null, quantity: r.quantity ?? null, serviceId: r.service_id || null })
+const rowToExpense = (r) => ({ id: r.id, amount: Number(r.amount) || 0, category: r.category || '', date: r.date, vendor: r.vendor || '', note: r.note || '', clientId: r.client_id || null, jobId: r.job_id || null, recurring: !!r.recurring, frequency: r.frequency || null, quantity: r.quantity ?? null, serviceId: r.service_id || null, bankTxId: r.bank_tx_id || null })
 // quantity / service_id are only sent when set, so expense writes keep working before
 // supabase/add-job-costing.sql adds those columns.
-const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null }; if (e.quantity != null) r.quantity = e.quantity; if (e.serviceId) r.service_id = e.serviceId; return r }
+const expenseToRow = (e) => { const r = { id: e.id, amount: Number(e.amount) || 0, category: e.category || null, date: e.date, vendor: e.vendor || null, note: e.note || null, client_id: e.clientId || null, job_id: e.jobId || null, recurring: !!e.recurring, frequency: e.recurring ? (e.frequency || null) : null }; if (e.quantity != null) r.quantity = e.quantity; if (e.serviceId) r.service_id = e.serviceId; if (e.bankTxId) r.bank_tx_id = e.bankTxId; return r }
 const EXPENSE_COLS = { amount: 'amount', category: 'category', date: 'date', vendor: 'vendor', note: 'note', clientId: 'client_id', jobId: 'job_id', recurring: 'recurring', frequency: 'frequency', quantity: 'quantity', serviceId: 'service_id' }
 const expensePatchToRow = (patch) => { const r = {}; for (const k in patch) if (EXPENSE_COLS[k]) r[EXPENSE_COLS[k]] = patch[k]; return r }
+
+// Connected cards, and the charges that were left out of Expenses (supabase/functions/plaid)
+const rowToBank = (r) => ({ id: r.id, institution: r.institution || 'Card', accounts: r.accounts || [], importFrom: r.import_from, status: r.status, historyDone: r.history_done, lastSyncedAt: r.last_synced_at })
+const rowToLeftOut = (r) => ({ id: r.id, date: r.date, amount: Number(r.amount) || 0, merchant: r.merchant || '', category: r.category || 'Other', status: r.status, matchedExpenseId: r.matched_expense_id })
 
 // Photos, files and links saved on a client (the bytes are in storage, see lib/files.js)
 const rowToFile = (r) => ({ id: r.id, clientId: r.client_id, kind: r.kind, name: r.name || '', caption: r.caption || '', path: r.path || null, thumbPath: r.thumb_path || null, url: r.url || null, mime: r.mime || '', size: r.size || 0, takenAt: r.taken_at || null, createdAt: r.created_at })
@@ -181,7 +186,7 @@ const timeOffPatchToRow = (patch) => { const r = {}; for (const k in patch) if (
 
 // ---- Shared in-memory store (source of truth for the UI in both modes) ----
 let listeners = []
-let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [], invoices: [], files: [] } : loadLocal()
+let state = isCloud ? { clients: [], jobs: [], expenses: [], timeOff: [], invoices: [], files: [], banks: [], leftOut: [] } : loadLocal()
 let loading = isCloud
 let loadStarted = false
 
@@ -223,7 +228,7 @@ const settleWrites = () => Promise.allSettled([...inflight])
 // next refresh. Every write goes through save(), which puts a warning on screen if it fails.
 let saveError = null
 const clearSaveError = () => { saveError = null; notify() }
-const SETUP_FILES = [[/materials/, 'add-job-materials.sql'], [/po_group/, 'add-job-groups.sql'], [/hourly_rate|client_files/, 'add-client-files.sql'], [/'tasks'|\.tasks/, 'add-client-tasks.sql'], [/completed_at|invoices/, 'add-invoicing.sql'], [/time_off/, 'add-time-off-table.sql'], [/quantity|service_id/, 'add-job-costing.sql'], [/'notes'|\.notes/, 'add-job-notes.sql'], [/expenses/, 'add-expenses-table.sql']]
+const SETUP_FILES = [[/materials/, 'add-job-materials.sql'], [/po_group/, 'add-job-groups.sql'], [/hourly_rate|client_files/, 'add-client-files.sql'], [/'tasks'|\.tasks/, 'add-client-tasks.sql'], [/completed_at|invoices/, 'add-invoicing.sql'], [/bank_/, 'add-bank-sync.sql'], [/time_off/, 'add-time-off-table.sql'], [/quantity|service_id/, 'add-job-costing.sql'], [/'notes'|\.notes/, 'add-job-notes.sql'], [/expenses/, 'add-expenses-table.sql']]
 function saveFailed(what, error) {
   console.error('Not saved:', what, error)
   const msg = error.message || ''
@@ -237,21 +242,35 @@ function saveFailed(what, error) {
 }
 const save = (what, query) => track(query.then(({ data, error }) => { if (error) saveFailed(what, error); return { data, error } }))
 
+// Supabase returns at most 1000 rows at a time, so read the big tables page by page.
+async function allRows(table) {
+  const data = []
+  for (let from = 0; ; from += 1000) {
+    const page = await supabase.from(table).select('*').order('id').range(from, from + 999)
+    if (page.error) return page
+    data.push(...page.data)
+    if (page.data.length < 1000) return { data, error: null }
+  }
+}
+
 // Background Supabase writes (optimistic UI already updated).
 const cloud = {
   async load() {
     await settleWrites()
     const writesBefore = writes
     const startedAt = new Date(Date.now() - 10000).toISOString()
-    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }, { data: fRows, error: e6 }] = await Promise.all([
+    const [{ data: cRows, error: e1 }, { data: jRows, error: e2 }, { data: eRows, error: e3 }, { data: tRows, error: e4 }, { data: iRows, error: e5 }, { data: fRows, error: e6 }, { data: bRows }, { data: loRows }] = await Promise.all([
       supabase.from('clients').select('*').order('created_at', { ascending: true }),
-      supabase.from('jobs').select('*'),
+      allRows('jobs'),
       // expenses / time_off / invoices are optional — if a table hasn't been migrated
       // yet the query errors and we fall back to an empty list so the rest works.
-      supabase.from('expenses').select('*'),
+      allRows('expenses'),
       supabase.from('time_off').select('*'),
       supabase.from('invoices').select('*').order('created_at', { ascending: false }),
       supabase.from('client_files').select('*').order('created_at', { ascending: false }),
+      // only there once a card can be connected (supabase/add-bank-sync.sql)
+      supabase.from('bank_connections').select('*').order('created_at'),
+      supabase.from('bank_transactions').select('*').in('status', ['matched', 'payment']).order('date', { ascending: false }).limit(200),
     ])
     // Something was saved while this was loading, so what came back may be older than what's
     // on screen. Read again instead of putting the old version back.
@@ -269,9 +288,10 @@ const cloud = {
     const files = (fRows || []).map(rowToFile)
     const seen = new Set(files.map((f) => f.id))
     files.unshift(...(state.files || []).filter((f) => f.createdAt >= startedAt && !seen.has(f.id)))
-    state = { files, clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff), invoices: (iRows || []).map(rowToInvoice) }
+    state = { files, banks: (bRows || []).map(rowToBank), leftOut: (loRows || []).map(rowToLeftOut), clients: (cRows || []).map(rowToClient), jobs: (jRows || []).map(rowToJob), expenses: (eRows || []).map(rowToExpense), timeOff: (tRows || []).map(rowToTimeOff), invoices: (iRows || []).map(rowToInvoice) }
     loading = false
     notify()
+    autoSync()
   },
   insertClient: (c) => save('new client', supabase.from('clients').insert(clientToRow(c))),
   insertClients: (cs) => save('imported clients', supabase.from('clients').insert(cs.map(clientToRow))),
@@ -301,6 +321,7 @@ const cloud = {
   updateInvoice: (id, patch) => save('invoice change', supabase.from('invoices').update(invoicePatchToRow(patch)).eq('id', id)),
   insertExpense: (e) => save('new expense', supabase.from('expenses').insert(expenseToRow(e))),
   updateExpense: (id, patch) => save('expense change', supabase.from('expenses').update(expensePatchToRow(patch)).eq('id', id)),
+  addLeftOut: (id) => save('card charge', supabase.from('bank_transactions').update({ status: 'added' }).eq('id', id)),
   deleteExpense: (id) => save('expense delete', supabase.from('expenses').delete().eq('id', id)),
   insertTimeOff: (t) => save('new time off', supabase.from('time_off').insert(timeOffToRow(t))),
   updateTimeOff: (id, patch) => save('time off change', supabase.from('time_off').update(timeOffPatchToRow(patch)).eq('id', id)),
@@ -313,16 +334,36 @@ const poPending = new Set()
 
 // Call the stripe-invoice Edge Function (supabase/functions/stripe-invoice). It holds the
 // Stripe secret key, checks the signed-in user, and re-reads jobs/clients from the DB.
-async function callBilling(body) {
-  const { data, error } = await supabase.functions.invoke('stripe-invoice', { body })
+const callBilling = (body) => callFunction('stripe-invoice', body, 'Billing isn’t set up yet — deploy the stripe-invoice function (see STRIPE-SETUP.md).')
+const callPlaid = (body) => callFunction('plaid', body, 'Card syncing isn’t set up yet. Follow PLAID-SETUP.md first.')
+async function callFunction(name, body, notDeployed) {
+  const { data, error } = await supabase.functions.invoke(name, { body })
   if (error) {
     let msg = error.message
     try { const j = await error.context.json(); if (j?.error) msg = j.error } catch (e) { /* not JSON */ }
-    if (error.context?.status === 404) msg = 'Billing isn’t set up yet — deploy the stripe-invoice function (see STRIPE-SETUP.md).'
+    if (error.context?.status === 404) msg = notDeployed
     throw new Error(msg)
   }
   if (data?.error) throw new Error(data.error)
   return data
+}
+
+// Pull new card charges, then reload so they show. The function skips anything it has seen.
+async function syncBanks(connectionId) {
+  const r = await callPlaid({ action: 'sync', connectionId })
+  lastBankSync = Date.now()
+  await cloud.load()
+  return r
+}
+// Cards catch up on their own when the app is open: every 6 hours, or sooner while the bank
+// is still sending the older history. Quiet on failure; the Expenses tab has a Sync button.
+let lastBankSync = 0
+function autoSync() {
+  if (Date.now() - lastBankSync < 10 * 60000) return
+  const stale = (state.banks || []).some((b) => b.status === 'ok' && (!b.historyDone || Date.now() - Date.parse(b.lastSyncedAt || 0) > 6 * 3600000))
+  if (!stale) return
+  lastBankSync = Date.now()
+  syncBanks().catch((e) => console.warn('Card sync', e.message))
 }
 
 // Auto-refresh: the app fetches once on load and has no realtime subscription,
@@ -696,6 +737,14 @@ export function useStore() {
   }, [])
 
   const addExpense = useCallback((expense) => {
+    // Logging a receipt the card already brought in: use that charge, don't count it twice.
+    const twin = !expense.recurring && !expense.bankTxId && Number(expense.amount) > 0 && (state.expenses || []).find((x) => x.bankTxId && !x.clientId
+      && Math.round(x.amount * 100) === Math.round(Number(expense.amount) * 100) && Math.abs(Date.parse(x.date) - Date.parse(expense.date)) <= 5 * 864e5)
+    if (twin && window.confirm(`Your card already brought in ${money2(twin.amount)} at ${twin.vendor} on ${fmtDate(twin.date)}.\n\nOK: use that charge, so it isn’t counted twice.\nCancel: this is a separate expense.`)) {
+      const { category, note, quantity, clientId, jobId, serviceId } = expense
+      updateExpense(twin.id, { category, note: note || twin.note, quantity: quantity ?? null, clientId, jobId, serviceId })
+      return
+    }
     const e = { ...expense, id: uid() }
     state = { ...state, expenses: [e, ...(state.expenses || [])] }
     commit(); if (isCloud) cloud.insertExpense(e)
@@ -709,6 +758,25 @@ export function useStore() {
   const deleteExpense = useCallback((id) => {
     state = { ...state, expenses: (state.expenses || []).filter((e) => e.id !== id) }
     commit(); if (isCloud) cloud.deleteExpense(id)
+  }, [])
+
+  // --- Card charges (Plaid, via the plaid function) ---
+  const bankLinkToken = useCallback((opts) => callPlaid({ action: 'link', ...opts }).then((r) => r.linkToken), [])
+  const connectBank = useCallback(async (opts) => {
+    const r = await callPlaid({ action: 'connect', ...opts })
+    lastBankSync = Date.now()
+    await cloud.load()
+    return r
+  }, [])
+  const disconnectBank = useCallback(async (connectionId, removeExpenses) => {
+    await callPlaid({ action: 'disconnect', connectionId, removeExpenses })
+    await cloud.load()
+  }, [])
+  // A charge we left out (it looked like one already logged) that should count after all.
+  const addLeftOut = useCallback((t) => {
+    state = { ...state, leftOut: state.leftOut.filter((x) => x.id !== t.id) }
+    addExpense({ amount: t.amount, category: t.category, date: t.date, vendor: t.merchant, note: '', recurring: false, frequency: null, clientId: null, jobId: null, serviceId: null, bankTxId: t.id })
+    cloud.addLeftOut(t.id)
   }, [])
 
   const addTimeOff = useCallback((block) => {
@@ -827,6 +895,7 @@ export function useStore() {
     setHourlyRate, uploadFile, addLink, captionFile, deleteFile,
     addJob, deleteJob, updateJob, generateSeries, previewRecurring, generateRecurring, previewExtendThrough, extendRecurringThrough, rescheduleSeries, bulkImport, reset,
     addExpense, updateExpense, deleteExpense,
+    bankLinkToken, connectBank, syncBanks, disconnectBank, addLeftOut,
     addTimeOff, updateTimeOff, deleteTimeOff,
     ensureServicePO, markJobComplete, undoJobComplete, createInvoice, recordPayment, markInvoicePaid, voidInvoice,
   }
