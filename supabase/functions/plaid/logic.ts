@@ -28,7 +28,9 @@ const BY_NAME: [RegExp, string][] = [
   [/wawa|sheetz|racetrac|7-eleven|exxon|shell oil|sunoco/i, 'Fuel / Gas'],
   [/landfill|transfer station|waste|\bdump\b/i, 'Dump / Disposal'],
   [/stihl|tractor supply|harbor freight|northern tool/i, 'Tools & Equipment'],
-  [/google|adobe|openai|anthropic|claude|microsoft|quickbooks|intuit|canva|railway|supabase|zapier/i, 'Subscriptions'],
+  // Ads before software: "Google Ads" is marketing, other Google charges are software.
+  [/google\s*ads|facebk|facebook|meta\s*ads|instagram|nextdoor|yelp|angi\b|angie|thumbtack|vistaprint|mailchimp|constant contact/i, 'Marketing'],
+  [/google|adobe|openai|anthropic|claude|microsoft|quickbooks|intuit|canva|railway|supabase|zapier|jobber|squarespace|wix|godaddy/i, 'Software'],
 ]
 const BY_DETAIL: Record<string, string> = {
   TRANSPORTATION_GAS: 'Fuel / Gas',
@@ -48,6 +50,7 @@ const BY_PRIMARY: Record<string, string> = {
   BANK_FEES: 'Office / Admin',
   RENT_AND_UTILITIES: 'Office / Admin',
   GOVERNMENT_AND_NON_PROFIT: 'Office / Admin',
+  FOOD_AND_DRINK: 'Food, Snacks & Misc',
 }
 export function guessCategory(t: Tx, learned: Map<string, string>) {
   const merchant = txMerchant(t)

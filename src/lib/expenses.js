@@ -9,13 +9,16 @@ export const EXPENSE_CATEGORIES = [
   'Vehicle & Maintenance',
   'Dump / Disposal',
   'Subscriptions',
+  'Software',
+  'Marketing',
   'Insurance',
   'Office / Admin',
+  'Food, Snacks & Misc',
   'Other',
 ]
 
-// A stable-ish color per category (hashed, from the shared palette).
-const CAT_COLORS = ['#8a6d3b', '#9a5b4a', '#4d6b7a', '#7a6b8a', '#5c7a4d', '#b08544', '#6B7F65', '#4a7a6b', '#8a7d3b', '#7a5b6b']
+// One muted color per category, in the same order as the list above.
+const CAT_COLORS = ['#8a6d3b', '#9a5b4a', '#4d6b7a', '#7a6b8a', '#5c7a4d', '#b08544', '#6B7F65', '#3f6f8a', '#a2506f', '#4a7a6b', '#8a7d3b', '#b0703a', '#7a5b6b']
 export function categoryColor(cat) {
   const i = Math.max(0, EXPENSE_CATEGORIES.indexOf(cat))
   return CAT_COLORS[i % CAT_COLORS.length]

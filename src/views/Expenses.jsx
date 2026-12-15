@@ -1,12 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Icon } from '../components/icons'
 import { Kpi } from '../components/ui'
 import ExpenseModal from '../components/ExpenseModal'
 import CardPanel from '../components/CardPanel'
+import TagPicker from '../components/TagPicker'
 import { money, money2 } from '../lib/format'
 import { fmtDate, fmtPO } from '../lib/format'
 import { freqLabel } from '../lib/store'
-import { HOUSE_PO, jobPO, lineLabel } from '../lib/costing'
+import { HOUSE_PO, currentTag, tagOptions } from '../lib/costing'
 import {
   EXPENSE_CATEGORIES, categoryColor, expenseMonthly,
   monthlyRecurringExpense, expensesThisMonth, categoryTotalsYTD,
@@ -18,30 +19,39 @@ const TYPE_FILTERS = [
   { id: 'oneoff', label: 'One-off' },
   { id: 'recurring', label: 'Recurring' },
 ]
+const LINK_FILTERS = [
+  { id: 'all', label: 'Any PO or account' },
+  { id: 'house', label: 'Overhead only' },
+  { id: 'client', label: 'Tied to a client' },
+]
 
-function CatBadge({ category }) {
-  const c = categoryColor(category)
-  return <span className="badge" style={{ background: c + '22', color: c, fontWeight: 600 }}>{category || 'Uncategorized'}</span>
-}
-
-// Card charges arrive with a guessed category, so it can be fixed right in the list.
 function CatPicker({ expense, onPick }) {
   const c = categoryColor(expense.category)
+  const known = EXPENSE_CATEGORIES.includes(expense.category)
   return (
-    <select className="cat-pick" style={{ background: c + '22', color: c }} value={expense.category || 'Other'} aria-label={`Category for ${expense.vendor}`} onChange={(e) => onPick(e.target.value)}>
+    <select className="cat-pick" style={{ background: c + '1f', color: c }} value={expense.category || 'Other'} aria-label={`Category for ${expense.vendor || 'this expense'}`} onChange={(e) => onPick(e.target.value)}>
+      {!known && expense.category && <option>{expense.category}</option>}
       {EXPENSE_CATEGORIES.map((x) => <option key={x}>{x}</option>)}
     </select>
   )
 }
 
+const CardGlyph = () => (
+  <svg className="exp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-label="From card">
+    <rect x="2.5" y="5" width="19" height="14" rx="2" /><path d="M2.5 10h19M6.5 15h4" />
+  </svg>
+)
+
 export default function Expenses({ clients = [], jobs = [], expenses = [], addExpense, updateExpense, deleteExpense, onOpenClient }) {
   const [type, setType] = useState('all')
   const [cat, setCat] = useState('all')
+  const [link, setLink] = useState('all')
+  const [q, setQ] = useState('')
   const [sort, setSort] = useState({ key: 'date', dir: 'desc' })
   const [modal, setModal] = useState(null) // { editing }
 
-  const byClient = Object.fromEntries(clients.map((c) => [c.id, c]))
-  const byJob = Object.fromEntries(jobs.map((j) => [j.id, j]))
+  const options = useMemo(() => tagOptions({ clients, jobs }), [clients, jobs])
+  const tags = useMemo(() => new Map(expenses.map((e) => [e.id, currentTag(e, { clients, jobs })])), [expenses, clients, jobs])
   const [copied, setCopied] = useState(false)
   const copyHouse = () => { try { navigator.clipboard.writeText(fmtPO(HOUSE_PO)); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch (e) { /* ignore */ } }
 
@@ -50,9 +60,22 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
   const catYTD = categoryTotalsYTD(expenses)
   const expYTD = catYTD.reduce((s, r) => s + r.value, 0)
 
+  // Search matches the store, note, category, PO, client, job and amount ("lowes", "1043", "42.10").
+  const words = q.toLowerCase().replace(/[’']/g, '').split(/\s+/).filter(Boolean)
+  const matches = (e) => {
+    if (!words.length) return true
+    const t = tags.get(e.id)
+    const hay = [e.vendor, e.note, e.category, t.client, t.title, t.po != null ? `po-${t.po} po${t.po} ${t.po}` : '', money2(e.amount), String(e.amount)]
+      .join(' ').toLowerCase().replace(/[’']/g, '')
+    return words.every((w) => hay.includes(w))
+  }
   const rows = expenses
     .filter((e) => type === 'all' || (type === 'card' ? e.bankTxId : type === 'recurring' ? e.recurring : !e.recurring))
     .filter((e) => cat === 'all' || (e.category || 'Other') === cat)
+    .filter((e) => link === 'all' || (link === 'house' ? !e.clientId : !!e.clientId))
+    .filter(matches)
+  const filtered = type !== 'all' || cat !== 'all' || link !== 'all' || words.length > 0
+  const rowsTotal = rows.reduce((s, e) => s + (Number(e.amount) || 0), 0)
 
   const sorted = [...rows].sort((a, b) => {
     const dir = sort.dir === 'asc' ? 1 : -1
@@ -61,8 +84,9 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
     return dir * String(a.date || '').localeCompare(String(b.date || ''))
   })
 
-  // Later charges from the same store follow the correction; offer to fix the earlier ones too.
+  // Later card charges from the same store follow the correction; offer to fix the earlier ones too.
   const recategorize = (e, category) => {
+    if (!e.bankTxId) return updateExpense(e.id, { category })
     const same = expenses.filter((x) => x.id !== e.id && x.bankTxId && x.vendor === e.vendor && x.category === e.category)
     updateExpense(e.id, { category })
     if (same.length && window.confirm(`Change ${same.length === 1 ? `the other ${e.vendor} charge` : `the other ${same.length} ${e.vendor} charges`} to ${category} too?`)) same.forEach((x) => updateExpense(x.id, { category }))
@@ -96,68 +120,89 @@ export default function Expenses({ clients = [], jobs = [], expenses = [], addEx
       </div>
 
       <div className="card">
-        <div className="card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div className="seg seg-tabs">
-              {[...TYPE_FILTERS, ...(expenses.some((e) => e.bankTxId) ? [CARD_FILTER] : [])].map((f) => <button key={f.id} className={type === f.id ? 'on' : ''} onClick={() => setType(f.id)}>{f.label}</button>)}
-            </div>
-            <select value={cat} onChange={(e) => setCat(e.target.value)} style={{ maxWidth: 200 }}>
-              <option value="all">All categories</option>
-              {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
-          <button className="btn btn-primary" onClick={() => setModal({ editing: null })}><Icon.plus /> New expense</button>
+        <div className="exp-toolbar">
+          <label className="exp-search">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search store, PO, client, amount…" aria-label="Search expenses"
+              onKeyDown={(e) => { if (e.key === 'Escape') setQ('') }} />
+          </label>
+          <select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Category">
+            <option value="all">All categories</option>
+            {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <select value={link} onChange={(e) => setLink(e.target.value)} aria-label="PO or account">
+            {LINK_FILTERS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+          </select>
+          <button className="btn btn-primary exp-new" onClick={() => setModal({ editing: null })}><Icon.plus /> New expense</button>
         </div>
-        <div style={{ padding: '0 12px 12px', overflowX: 'auto' }}>
-          <table className="tbl">
+        <div className="exp-subbar">
+          <div className="seg seg-tabs exp-types">
+            {[...TYPE_FILTERS, ...(expenses.some((e) => e.bankTxId) ? [CARD_FILTER] : [])].map((f) => <button key={f.id} className={type === f.id ? 'on' : ''} onClick={() => setType(f.id)}>{f.label}</button>)}
+          </div>
+          <div className="exp-count">
+            {rows.length} {rows.length === 1 ? 'expense' : 'expenses'}{rows.length > 0 && <> · <b>{money2(rowsTotal)}</b></>}
+            {filtered && <button type="button" className="linklike" onClick={() => { setQ(''); setType('all'); setCat('all'); setLink('all') }}>Clear filters</button>}
+          </div>
+        </div>
+        <div className="exp-scroll">
+          <table className="tbl exp-tbl">
+            <colgroup>
+              <col style={{ width: 86 }} /><col /><col style={{ width: 172 }} /><col style={{ width: 236 }} /><col style={{ width: 108 }} /><col style={{ width: 72 }} />
+            </colgroup>
             <thead>
               <tr>
                 {th('date', 'Date')}
                 <th>Description</th>
                 {th('category', 'Category')}
-                <th>Linked to</th>
+                <th>PO or account</th>
                 {th('amount', 'Amount', 'right')}
-                <th style={{ textAlign: 'right' }}>Actions</th>
+                <th><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {sorted.map((e) => {
-                const client = e.clientId ? byClient[e.clientId] : null
-                const job = e.jobId ? byJob[e.jobId] : null
-                const line = e.serviceId ? client?.services?.find((x) => x.id === e.serviceId) : null
-                // a job-linked expense uses that job's PO (one-offs have their own); otherwise the service's
-                const po = job ? jobPO(job, clients) : line?.poNumber ?? null
-                const what = job ? fmtDate(job.date) : line ? lineLabel(line) : ''
+                const t = tags.get(e.id)
+                const extra = [
+                  e.recurring ? freqLabel(e.frequency) : '',
+                  e.bankTxId && e.amount < 0 ? 'Refund' : '',
+                  e.quantity ? (e.category === 'Dump / Disposal' ? `${e.quantity} trip${e.quantity !== 1 ? 's' : ''}` : `×${e.quantity}`) : '',
+                  e.note,
+                ].filter(Boolean).join(' · ')
                 return (
                   <tr key={e.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {fmtDate(e.date)}
-                      {e.recurring && <span className="badge recurring" style={{ marginLeft: 8 }}><Icon.repeat style={{ width: 11, height: 11 }} /> {freqLabel(e.frequency)}</span>}
+                    <td className="exp-date">{fmtDate(e.date)}</td>
+                    <td className="exp-desc" title={[e.vendor, extra].filter(Boolean).join(' · ')}>
+                      {e.recurring ? <Icon.repeat className="exp-ico" aria-label="Recurring" /> : e.bankTxId ? <CardGlyph /> : null}
+                      <span className="exp-vendor">{e.vendor || '—'}</span>
+                      {extra && <span className="exp-extra">{extra}</span>}
                     </td>
-                    <td>{e.vendor || <span style={{ color: 'var(--muted)' }}>—</span>}{(e.note || e.quantity || e.bankTxId) && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{[e.bankTxId ? (e.amount < 0 ? 'Card refund' : 'Card charge') : '', e.quantity ? (e.category === 'Dump / Disposal' ? `${e.quantity} trip${e.quantity !== 1 ? 's' : ''}` : `×${e.quantity}`) : '', e.note].filter(Boolean).join(' · ')}</div>}</td>
-                    <td>{e.bankTxId ? <CatPicker expense={e} onPick={(c) => recategorize(e, c)} /> : <CatBadge category={e.category} />}</td>
+                    <td><CatPicker expense={e} onPick={(c) => recategorize(e, c)} /></td>
                     <td>
-                      {client ? (
-                        <span className={onOpenClient ? '' : ''} onClick={onOpenClient ? () => onOpenClient(client.id) : undefined} style={onOpenClient ? { cursor: 'pointer', color: 'var(--green)', fontWeight: 600 } : undefined}>
-                          {client.name}{(po != null || what) ? <span style={{ color: 'var(--muted)', fontWeight: 400 }}> · {[po != null ? fmtPO(po) : '', what].filter(Boolean).join(' · ')}</span> : ''}
-                        </span>
-                      ) : <span style={{ color: 'var(--muted)' }}>Overhead{!e.recurring ? ` · ${fmtPO(HOUSE_PO)}` : ''}</span>}
+                      <TagPicker options={options} tag={t} date={e.date} label={`PO or account for ${e.vendor || 'this expense'}`}
+                        isSelected={(o) => o.kind === 'house' ? t.kind === 'house'
+                          : o.kind === 'account' ? t.kind === 'account' && o.link.clientId === e.clientId
+                          : t.kind === 'po' && o.po === t.po && o.link.clientId === e.clientId}
+                        onPick={(l) => updateExpense(e.id, l)}
+                        onOpenClient={e.clientId && onOpenClient ? () => onOpenClient(e.clientId) : null} />
                     </td>
-                    <td className="money" style={{ textAlign: 'right' }}>
+                    <td className="money exp-amt">
                       {money2(e.amount)}
-                      {e.recurring && <div style={{ fontSize: 12, color: 'var(--muted)' }}>≈ {money(expenseMonthly(e))}/mo</div>}
+                      {e.recurring && <span className="exp-permo">≈ {money(expenseMonthly(e))}/mo</span>}
                     </td>
                     <td>
-                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                        <button className="icon-btn" title="Edit" onClick={() => setModal({ editing: e })}><Icon.pencil style={{ width: 16, height: 16 }} /></button>
-                        <button className="icon-btn" title="Delete" onClick={() => del(e)}><Icon.trash style={{ width: 16, height: 16 }} /></button>
+                      <div className="exp-actions">
+                        <button className="icon-btn" title="Edit" aria-label="Edit" onClick={() => setModal({ editing: e })}><Icon.pencil style={{ width: 15, height: 15 }} /></button>
+                        <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => del(e)}><Icon.trash style={{ width: 15, height: 15 }} /></button>
                       </div>
                     </td>
                   </tr>
                 )
               })}
               {sorted.length === 0 && (
-                <tr><td colSpan={6} className="empty" style={{ padding: 34 }}>No expenses{type !== 'all' || cat !== 'all' ? ' match this filter' : ' logged yet. Click “New expense” to start tracking costs.'}</td></tr>
+                <tr><td colSpan={6} className="empty" style={{ padding: 34, height: 'auto', whiteSpace: 'normal' }}>
+                  {words.length ? <>Nothing matches “{q}”{type !== 'all' || cat !== 'all' || link !== 'all' ? ' with these filters' : ''}.</>
+                    : filtered ? 'No expenses match these filters.' : 'No expenses logged yet. Click “New expense” to start tracking costs.'}
+                </td></tr>
               )}
             </tbody>
           </table>
